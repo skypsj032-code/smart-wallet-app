@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../app/theme/app_colors.dart';
+import '../../../app/theme/app_mood.dart';
 import '../../../app/theme/app_opacity.dart';
 import '../../../app/theme/app_radius.dart';
 import '../../../app/theme/app_sizes.dart';
@@ -13,17 +14,19 @@ import '../../../core/constants/app_spacing.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/database/providers/database_providers.dart';
 import '../../../shared/utils/currency_formatter.dart';
-import '../../../shared/widgets/app_metric_strip.dart';
 import '../../../shared/widgets/app_scaffold.dart';
-import '../../../shared/widgets/app_status_chip.dart';
 import '../../../shared/widgets/glass_card.dart';
 import '../../calendar/application/calendar_provider.dart';
 import '../../recurring_expenses/application/recurring_transaction_suggestion.dart';
+import '../../transactions/application/quick_entry_exit_coordinator.dart';
+import '../../transactions/application/quick_entry_form_provider.dart';
 import '../../statistics/application/statistics_provider.dart';
 import '../../recurring_expenses/application/recurring_expense_service.dart';
 import '../application/dashboard_narrative.dart';
 import '../application/dashboard_summary_provider.dart';
 import '../application/recurring_transaction_suggestion_provider.dart';
+import '../application/wealth_hero_motion.dart'
+    show totalActiveAccountBalanceProvider;
 import 'dashboard_home_links_card.dart';
 import 'dashboard_narrative_card.dart';
 import 'detected_recurring_spend_section.dart';
@@ -36,19 +39,6 @@ final dashboardPendingNotificationCountProvider = StreamProvider<int>((ref) {
             histories.where((item) => item.status == 'pending').length,
       );
 });
-
-String dashboardTodayLoopActionSemanticLabel({
-  required bool hasTodayEntry,
-}) {
-  if (hasTodayEntry) {
-    return 'Open quick entry. Today already has recorded transactions, so you can add one more entry.';
-  }
-  return 'Open quick entry. No transaction has been recorded today, so you can start the first entry now.';
-}
-
-String dashboardTimelineActionSemanticLabel() {
-  return 'Open timeline. Review the recent transaction history for today.';
-}
 
 class DashboardScreen extends ConsumerStatefulWidget {
   const DashboardScreen({super.key, this.showNotificationFeatures = true});
@@ -105,6 +95,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
   @override
   Widget build(BuildContext context) {
     final summaryAsync = ref.watch(dashboardSummaryProvider);
+    final month = ref.watch(dashboardDateProvider).month;
     final totalBalanceAsync = ref.watch(totalActiveAccountBalanceProvider);
     final recurringAsync = ref.watch(activeRecurringExpensesProvider);
     final recurringSuggestionAsync =
@@ -121,13 +112,43 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
       title: '홈',
       body: summaryAsync.when(
         data: (summary) {
-          final totalBalance = totalBalanceAsync.valueOrNull ?? 0;
-
           return CustomScrollView(
+            key: const PageStorageKey('dashboard-scroll'),
             slivers: [
-              _OverviewHero(summary: summary, totalBalance: totalBalance),
+              SliverLayoutBuilder(
+                builder: (context, constraints) => PinnedHeaderSliver(
+                  child: _RecordedBalance(
+                    amount: totalBalanceAsync.valueOrNull,
+                    // Cover transactions as they start to pass behind the balance.
+                    backgroundOpacity:
+                        (constraints.scrollOffset / AppSpacing.md)
+                            .clamp(0.0, 1.0),
+                  ),
+                ),
+              ),
+              _SpendingWeather(snapshot: summary.narrative, month: month),
               SliverToBoxAdapter(
-                child: DashboardNarrativeCard(snapshot: summary.narrative),
+                child: DashboardNarrativeCard(
+                  key: const PageStorageKey('dashboard-spending-details'),
+                  snapshot: summary.narrative,
+                  overview: _MonthlySpending(summary: summary),
+                ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
+              SliverToBoxAdapter(
+                child: _RecentTransactionsSection(
+                  transactions: summary.recentTransactions,
+                  onOpenTimeline: () => context.go('/timeline'),
+                  onEdit: (transaction) async {
+                    if (!await confirmReplacingQuickEntryDraft(context, ref,
+                            continueLabel: '거래 열기') ||
+                        !context.mounted) return;
+                    ref
+                        .read(quickEntryFormProvider.notifier)
+                        .loadTransaction(transaction);
+                    context.push('/quick-entry');
+                  },
+                ),
               ),
               const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
               if (widget.showNotificationFeatures) ...[
@@ -137,37 +158,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                     onOpen: () => context.push('/notification-history'),
                   ),
                 ),
-                const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
+                const SliverToBoxAdapter(
+                    child: SizedBox(height: AppSpacing.md)),
               ],
-              SliverToBoxAdapter(
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: AppMetricStrip(
-                        label: '이번 달 수입',
-                        value: formatCurrency(summary.monthIncome),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Expanded(
-                      child: AppMetricStrip(
-                        label: '기록 기준 계좌 잔액',
-                        value: formatCurrency(totalBalance),
-                        emphasize: true,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
-              SliverToBoxAdapter(
-                child: _RecentTransactionsSection(
-                  transactions: summary.recentTransactions,
-                  onOpenTimeline: () => context.go('/timeline'),
-                ),
-              ),
-              const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
-              SliverToBoxAdapter(child: _BudgetStatusCard(summary: summary)),
               const SliverToBoxAdapter(child: DetectedRecurringSpendSection()),
               const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
               SliverToBoxAdapter(
@@ -178,12 +171,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                   calendarMonthPreview: calendarPreviewAsync.valueOrNull,
                   monthIncome: summary.monthIncome,
                   monthExpense: summary.monthExpense,
-                  topExpenseCategories: statisticsPreviewAsync.valueOrNull ?? const [],
+                  topExpenseCategories:
+                      statisticsPreviewAsync.valueOrNull ?? const [],
                   topExpenseCategoryLabel:
                       summary.narrative.topExpenseCategoryLabel,
                 ),
               ),
-              if (recurringSuggestionAsync.valueOrNull case final suggestion?) ...[
+              if (recurringSuggestionAsync.valueOrNull
+                  case final suggestion?) ...[
                 const SliverToBoxAdapter(
                   child: SizedBox(height: AppSpacing.md),
                 ),
@@ -201,16 +196,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                   ),
                 ),
               ],
-              const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
-              SliverToBoxAdapter(
-                child: _TodayLoopCard(
-                  summary: summary,
-                  onQuickEntry: () {
-                    context.push('/quick-entry');
-                  },
-                  onOpenTimeline: () => context.push('/timeline'),
-                ),
-              ),
               if (recurringAsync.valueOrNull?.isNotEmpty == true) ...[
                 const SliverToBoxAdapter(
                     child: SizedBox(height: AppSpacing.md)),
@@ -220,7 +205,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                   ),
                 ),
               ],
-              const SliverToBoxAdapter(child: SizedBox(height: 110)),
+              const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
             ],
           );
         },
@@ -239,7 +224,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
     WidgetRef ref,
     RecurringTransactionSuggestion suggestion,
   ) async {
-    await ref.read(recurringExpenseServiceProvider).createTransactionFromSuggestion(
+    await ref
+        .read(recurringExpenseServiceProvider)
+        .createTransactionFromSuggestion(
           recurringId: suggestion.transaction.localId,
           today: DateTime.now(),
         );
@@ -269,7 +256,7 @@ class _NotificationHistoryEntry extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final description = pendingCount.when(
-      data: (count) => '확인 대기 중인 알림 $count건',
+      data: (count) => '확인 대기 $count건',
       loading: () => '알림 내역을 불러오는 중이에요',
       error: (_, __) => '알림 내역을 열어 확인해 주세요',
     );
@@ -325,38 +312,96 @@ class _NotificationHistoryEntry extends StatelessWidget {
   }
 }
 
-class _OverviewHero extends StatelessWidget {
-  const _OverviewHero({required this.summary, required this.totalBalance});
+class _RecordedBalance extends StatelessWidget {
+  const _RecordedBalance({
+    required this.amount,
+    required this.backgroundOpacity,
+  });
 
-  final DashboardSummary summary;
-  final int totalBalance;
+  final int? amount;
+  final double backgroundOpacity;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final mood = theme.extension<AppMood>()!;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            mood.frameTopColor.withValues(alpha: backgroundOpacity),
+            Color.lerp(mood.frameTopColor, theme.colorScheme.surface, 0.15)!
+                .withValues(alpha: backgroundOpacity),
+          ],
+        ),
+        borderRadius: const BorderRadius.vertical(
+          bottom: Radius.circular(AppRadius.lg),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.md,
+          AppSpacing.xs,
+          AppSpacing.md,
+          AppSpacing.sm,
+        ),
+        child: Column(
+          children: [
+            Text(
+              '기록 기준 계좌 잔액',
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: mood.heroMutedForeground,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.xxs),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                amount == null ? '—' : formatCurrency(amount!),
+                maxLines: 1,
+                style: theme.textTheme.headlineLarge?.copyWith(
+                  color: mood.heroForeground,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.8,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SpendingWeather extends StatelessWidget {
+  const _SpendingWeather({required this.snapshot, required this.month});
+
+  final DashboardNarrativeSnapshot snapshot;
+  final int month;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
-    final foreground = dark ? const Color(0xFFF5FAFF) : const Color(0xFF183F61);
-    final weather = buildDashboardWeatherSummary(summary.narrative);
+    final mood = theme.extension<AppMood>()!;
+    final weather = buildDashboardWeatherSummary(snapshot);
     final isClear = weather.kind == DashboardWeatherKind.budgetInRange;
     final isRainy = weather.kind == DashboardWeatherKind.budgetReached ||
         weather.kind == DashboardWeatherKind.budgetExceeded;
-    final budgetText = summary.totalBudget <= 0
-        ? '예산을 설정하면 남은 금액도 볼 수 있어요'
-        : summary.remainingBudget < 0
-            ? '예산보다 ${formatCurrency(-summary.remainingBudget)} 더 썼어요'
-            : '예산에서 ${formatCurrency(summary.remainingBudget)} 남았어요';
 
     return SliverToBoxAdapter(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 22),
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
         child: Column(
           children: [
             Text(
-              '${DateTime.now().month}월의 소비 날씨',
+              '$month월 소비 날씨',
               style: theme.textTheme.titleSmall?.copyWith(
-                color: foreground.withValues(alpha: .82), fontWeight: FontWeight.w700),
+                  color: mood.heroMutedForeground, fontWeight: FontWeight.w700),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppSpacing.xs),
             ExcludeSemantics(
               child: SizedBox(
                 height: 54,
@@ -365,16 +410,20 @@ class _OverviewHero extends StatelessWidget {
                   alignment: Alignment.center,
                   children: [
                     Positioned(
-                      right: 5, top: 0,
+                      right: 5,
+                      top: 0,
                       child: Icon(
                         isRainy ? Icons.cloud_rounded : Icons.wb_sunny_rounded,
                         size: 42,
-                        color: isRainy ? const Color(0xFF9EBBD4) : const Color(0xFFFFDB82),
+                        color: isRainy
+                            ? const Color(0xFF9EBBD4)
+                            : const Color(0xFFFFDB82),
                       ),
                     ),
                     if (!isClear)
                       Positioned(
-                        left: 2, bottom: 0,
+                        left: 2,
+                        bottom: 0,
                         child: Icon(
                           isRainy ? Icons.cloudy_snowing : Icons.cloud_rounded,
                           size: 54,
@@ -385,21 +434,6 @@ class _OverviewHero extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 6),
-            Text('이번 달 지출', style: theme.textTheme.titleSmall?.copyWith(
-              color: foreground.withValues(alpha: .84), fontWeight: FontWeight.w600)),
-            const SizedBox(height: 3),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(formatCurrency(summary.monthExpense), maxLines: 1,
-                style: theme.textTheme.displayLarge?.copyWith(
-                  color: foreground, fontWeight: FontWeight.w700,
-                  letterSpacing: -1.6, height: 1.12)),
-            ),
-            const SizedBox(height: 8),
-            Text(budgetText, textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: foreground.withValues(alpha: .85), fontWeight: FontWeight.w600)),
           ],
         ),
       ),
@@ -407,81 +441,106 @@ class _OverviewHero extends StatelessWidget {
   }
 }
 
-class _TodayLoopCard extends StatelessWidget {
-  const _TodayLoopCard({
-    required this.summary,
-    required this.onQuickEntry,
-    required this.onOpenTimeline,
-  });
+class _MonthlySpending extends StatelessWidget {
+  const _MonthlySpending({required this.summary});
 
   final DashboardSummary summary;
-  final VoidCallback onQuickEntry;
-  final VoidCallback onOpenTimeline;
 
   @override
   Widget build(BuildContext context) {
-    final hasTodayEntry = summary.todayTransactionCount > 0;
-    final actionTitle = hasTodayEntry ? '오늘 기록이 있어요' : '오늘 기록이 비어 있어요';
-    final theme = Theme.of(context);
-    final onCard = theme.colorScheme.onSurface;
+    final colors = Theme.of(context).colorScheme;
+    final budgetText = summary.remainingBudget < 0
+        ? '예산 초과 ${formatCurrency(-summary.remainingBudget)}'
+        : '남은 예산 ${formatCurrency(summary.remainingBudget)}';
 
-    return GlassCard(
-      blur: 16,
-      padding: const EdgeInsets.all(AppSpacing.md),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.md,
+        AppSpacing.md,
+        AppSpacing.md,
+        AppSpacing.sm,
+      ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          AppStatusChip(
-            label: '오늘 현황',
-            dotColor: hasTodayEntry ? AppColors.income : AppColors.warning,
-            backgroundColor: onCard.withValues(alpha: AppOpacity.hovered),
-            foregroundColor: onCard,
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            actionTitle,
-            style: theme.textTheme.titleLarge?.copyWith(
-              color: onCard,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Semantics(
-                button: true,
-                label: dashboardTodayLoopActionSemanticLabel(
-                  hasTodayEntry: hasTodayEntry,
-                ),
-                child: FilledButton(
-                  onPressed: onQuickEntry,
-                  child: Text(hasTodayEntry ? '한 건 더 기록하기' : '지금 기록 시작하기'),
+              Expanded(
+                child: _MonthlyAmount(
+                  label: '이번 달 지출',
+                  amount: summary.monthExpense,
                 ),
               ),
-              Semantics(
-                button: true,
-                label: dashboardTimelineActionSemanticLabel(),
-                child: OutlinedButton(
-                  onPressed: onOpenTimeline,
-                  child: const Text('최근 내역 보기'),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: _MonthlyAmount(
+                  label: '이번 달 수입',
+                  amount: summary.monthIncome,
                 ),
               ),
             ],
           ),
+          if (summary.totalBudget > 0) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              budgetText,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: summary.remainingBudget < 0
+                        ? colors.error
+                        : colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
+class _MonthlyAmount extends StatelessWidget {
+  const _MonthlyAmount({required this.label, required this.amount});
+
+  final String label;
+  final int amount;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            )),
+        const SizedBox(height: AppSpacing.xxs),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            formatCurrency(amount),
+            maxLines: 1,
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 class _RecentTransactionsSection extends StatelessWidget {
-  const _RecentTransactionsSection({required this.transactions, required this.onOpenTimeline});
+  const _RecentTransactionsSection(
+      {required this.transactions,
+      required this.onOpenTimeline,
+      required this.onEdit});
 
   final List<Transaction> transactions;
   final VoidCallback onOpenTimeline;
+  final ValueChanged<Transaction> onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -496,10 +555,11 @@ class _RecentTransactionsSection extends StatelessWidget {
         children: [
           Row(
             children: [
-              Expanded(child: Text(
+              Expanded(
+                  child: Text(
                 '최근 거래',
-                style: theme.textTheme.titleLarge?.copyWith(
-                  color: onCard, fontWeight: FontWeight.w700),
+                style: theme.textTheme.titleLarge
+                    ?.copyWith(color: onCard, fontWeight: FontWeight.w700),
               )),
               TextButton(onPressed: onOpenTimeline, child: const Text('전체 보기')),
             ],
@@ -511,7 +571,9 @@ class _RecentTransactionsSection extends StatelessWidget {
             Column(
               children: [
                 for (var index = 0; index < transactions.length; index++) ...[
-                  _RecentTransactionTile(transaction: transactions[index]),
+                  _RecentTransactionTile(
+                      transaction: transactions[index],
+                      onTap: () => onEdit(transactions[index])),
                   if (index != transactions.length - 1)
                     Divider(
                       height: 18,
@@ -526,69 +588,12 @@ class _RecentTransactionsSection extends StatelessWidget {
   }
 }
 
-class _BudgetStatusCard extends StatelessWidget {
-  const _BudgetStatusCard({required this.summary});
-
-  final DashboardSummary summary;
-
-  @override
-  Widget build(BuildContext context) {
-    final progress = summary.totalBudget <= 0
-        ? 0.0
-        : summary.budgetUsageRate.clamp(0, 1).toDouble();
-    final progressColor = summary.totalBudget <= 0
-        ? AppColors.primary
-        : summary.budgetUsageRate >= 1
-            ? AppColors.expense
-            : summary.budgetUsageRate >= 0.8
-                ? AppColors.warning
-                : AppColors.income;
-
-    final theme = Theme.of(context);
-    final onCard = theme.colorScheme.onSurface;
-
-    return GlassCard(
-      blur: 16,
-      padding: const EdgeInsets.all(AppSpacing.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AppStatusChip(
-            label: '예산 현황',
-            dotColor: progressColor,
-            backgroundColor: onCard.withValues(alpha: AppOpacity.hovered),
-            foregroundColor: onCard,
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            summary.totalBudget <= 0
-                ? '이번 달 예산이 아직 비어 있어요'
-                : '이번 달 지출 ${formatCurrency(summary.monthExpense)}',
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: onCard,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(AppRadius.full),
-            child: LinearProgressIndicator(
-              value: progress,
-              minHeight: 10,
-              color: progressColor,
-              backgroundColor: progressColor.withValues(alpha: AppOpacity.focused),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _RecentTransactionTile extends StatelessWidget {
-  const _RecentTransactionTile({required this.transaction});
+  const _RecentTransactionTile(
+      {required this.transaction, required this.onTap});
 
   final Transaction transaction;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -609,16 +614,16 @@ class _RecentTransactionTile extends StatelessWidget {
         : transaction.memo?.trim().isNotEmpty == true
             ? transaction.memo!
             : _typeLabel(transaction.type);
-    final subtitle = transaction.memo?.trim().isNotEmpty == true &&
-            transaction.memo != transaction.merchantName
-        ? '${_typeLabel(transaction.type)} · ${transaction.memo}'
-        : _typeLabel(transaction.type);
+    final memo = transaction.memo?.trim();
+    final subtitle =
+        memo != null && memo.isNotEmpty && memo != title ? memo : null;
 
     final theme = Theme.of(context);
     final onCard = theme.colorScheme.onSurface;
     final isDark = theme.brightness == Brightness.dark;
 
     return ListTile(
+      onTap: onTap,
       contentPadding: const EdgeInsets.symmetric(
         horizontal: 0,
         vertical: AppSpacing.xs,
@@ -643,15 +648,17 @@ class _RecentTransactionTile extends StatelessWidget {
           fontWeight: FontWeight.w700,
         ),
       ),
-      subtitle: Text(
-        subtitle,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
       trailing: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 128),
         child: Column(
@@ -691,7 +698,6 @@ class _EmptyRecentTransactions extends StatelessWidget {
     return const AppEmptyState(
       icon: Icons.auto_stories_outlined,
       title: '아직 거래가 없어요',
-      subtitle: '첫 거래를 기록하면 오늘 내역이 시작돼요.',
     );
   }
 }

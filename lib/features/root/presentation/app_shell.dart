@@ -36,6 +36,7 @@ class _AppShellState extends ConsumerState<AppShell>
 
   late final ScrollController _primaryScrollController;
   DateTime? _lastBackPressedAt;
+  int _originTabIndex = 0;
   bool _obscured = false; // 멀티태스킹/스위처 노출 방지
 
   @override
@@ -62,14 +63,8 @@ class _AppShellState extends ConsumerState<AppShell>
     }
   }
 
-  int _locationToIndex(BuildContext context) {
-    final location = GoRouterState.of(context).uri.toString();
-    return routeTabIndex(location);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final currentIndex = _locationToIndex(context);
     final form = ref.watch(quickEntryFormProvider);
     final isSubmitting = ref.watch(quickEntrySubmitStateProvider);
     final pendingNotice = ref.watch(quickEntrySaveNoticeProvider);
@@ -83,7 +78,8 @@ class _AppShellState extends ConsumerState<AppShell>
         final settings = ref.read(appSettingsProvider).asData?.value;
         if (settings == null ||
             (settings.appLockEnabled && !ref.read(sessionUnlockedProvider)) ||
-            GoRouter.of(context).routerDelegate.currentConfiguration.uri.path == '/lock') {
+            GoRouter.of(context).routerDelegate.currentConfiguration.uri.path ==
+                '/lock') {
           return;
         }
         final notices = ref.read(quickEntrySaveNoticeProvider.notifier);
@@ -121,27 +117,25 @@ class _AppShellState extends ConsumerState<AppShell>
         );
     });
     final location = GoRouterState.of(context).uri.toString();
-    final hideGlobalQuickPanel =
-        location.startsWith('/quick-entry') ||
+    final isQuickEntry = location.startsWith('/quick-entry');
+    if (!isQuickEntry) _originTabIndex = routeTabIndex(location);
+    final currentIndex = _originTabIndex;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final hideGlobalQuickPanel = isQuickEntry ||
         location.startsWith('/lock') ||
         form.editingId != null ||
         isSubmitting;
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final showRecord = !hideGlobalQuickPanel &&
+        (_isHomeLocation(location) || location == '/timeline');
 
     return PrimaryScrollController(
       controller: _primaryScrollController,
       child: PopScope(
         canPop: false,
-        onPopInvokedWithResult: (didPop, result) async {
-          if (didPop) {
-            return;
-          }
-
-          final shouldExit = await _handleBackPressed(context, location);
-          if (shouldExit && mounted) {
-            SystemNavigator.pop();
-          }
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _handleBackPressed(context, location);
         },
         child: Scaffold(
           body: Stack(
@@ -177,108 +171,139 @@ class _AppShellState extends ConsumerState<AppShell>
                 ),
             ],
           ),
-          floatingActionButton: !hideGlobalQuickPanel &&
-                  (location == '/' || location.startsWith('/?') || location == '/timeline')
-              ? FloatingActionButton.extended(
-                  onPressed: () {
-                    if (!ref.read(quickEntrySubmitStateProvider)) {
-                      // Keep an unfinished new entry so it can be resumed.
-                      context.push('/quick-entry');
-                    }
-                  },
-                  backgroundColor: theme.colorScheme.primary,
-                  foregroundColor: theme.colorScheme.onPrimary,
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('기록하기'),
-                )
-              : null,
-          bottomNavigationBar: RepaintBoundary(
-            child: Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerSignal: _forwardPointerScroll,
-            child: ClipRect(
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.black.withValues(alpha: AppOpacity.overlayHighlightDark)
-                        : Colors.white.withValues(alpha: AppOpacity.overlayUtilityLight),
-                    border: Border(
-                      top: BorderSide(
-                        color: isDark
-                            ? Colors.white.withValues(alpha: AppOpacity.borderGlass)
-                            : AppColors.primary.withValues(alpha: 0.22),
+          bottomNavigationBar: isQuickEntry && keyboardOpen
+              ? null
+              : RepaintBoundary(
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerSignal: _forwardPointerScroll,
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? Colors.black.withValues(
+                                    alpha: AppOpacity.overlayHighlightDark)
+                                : Colors.white.withValues(
+                                    alpha: AppOpacity.overlayUtilityLight),
+                            border: Border(
+                              top: BorderSide(
+                                color: isDark
+                                    ? Colors.white.withValues(
+                                        alpha: AppOpacity.borderGlass)
+                                    : AppColors.primary.withValues(alpha: 0.22),
+                              ),
+                            ),
+                          ),
+                          child: SafeArea(
+                            top: false,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (showRecord)
+                                  Padding(
+                                    padding:
+                                        const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                                    child: SizedBox(
+                                      width: double.infinity,
+                                      child: FilledButton.icon(
+                                        onPressed: () {
+                                          if (!ref.read(
+                                              quickEntrySubmitStateProvider)) {
+                                            // Keep an unfinished new entry so it can be resumed.
+                                            context.push('/quick-entry');
+                                          }
+                                        },
+                                        icon: const Icon(Icons.add_rounded),
+                                        label: const Text('기록하기'),
+                                      ),
+                                    ),
+                                  ),
+                                NavigationBar(
+                                  selectedIndex: currentIndex,
+                                  labelBehavior:
+                                      NavigationDestinationLabelBehavior
+                                          .alwaysShow,
+                                  onDestinationSelected: (index) async {
+                                    if (ref
+                                        .read(quickEntrySubmitStateProvider)) {
+                                      return;
+                                    }
+                                    if (ref
+                                                .read(quickEntryFormProvider)
+                                                .editingId !=
+                                            null &&
+                                        !await ref
+                                            .read(
+                                                quickEntryExitCoordinatorProvider)
+                                            .confirmExit()) {
+                                      return;
+                                    }
+                                    if (!context.mounted) return;
+                                    if (ref
+                                            .read(quickEntryFormProvider)
+                                            .editingId ==
+                                        null) {
+                                      ref
+                                          .read(quickEntryFormProvider.notifier)
+                                          .abandonFailedSaveRestoration();
+                                    }
+                                    switch (index) {
+                                      case 0:
+                                        context.go('/');
+                                        return;
+                                      case 1:
+                                        context.go('/timeline');
+                                        return;
+                                      case 2:
+                                        context.go('/tools');
+                                        return;
+                                      case 3:
+                                        context.go('/settings');
+                                        return;
+                                    }
+                                  },
+                                  destinations: const [
+                                    NavigationDestination(
+                                      icon: Icon(Icons.home_outlined,
+                                          size: AppSizes.iconMD),
+                                      selectedIcon: Icon(Icons.home_rounded,
+                                          size: AppSizes.iconMD),
+                                      label: '홈',
+                                    ),
+                                    NavigationDestination(
+                                      icon: Icon(Icons.receipt_long_outlined,
+                                          size: AppSizes.iconMD),
+                                      selectedIcon: Icon(
+                                          Icons.receipt_long_rounded,
+                                          size: AppSizes.iconMD),
+                                      label: '내역',
+                                    ),
+                                    NavigationDestination(
+                                      icon: Icon(Icons.menu_outlined,
+                                          size: AppSizes.iconMD),
+                                      selectedIcon: Icon(Icons.menu_rounded,
+                                          size: AppSizes.iconMD),
+                                      label: '도구',
+                                    ),
+                                    NavigationDestination(
+                                      icon: Icon(Icons.settings_outlined,
+                                          size: AppSizes.iconMD),
+                                      selectedIcon: Icon(Icons.settings_rounded,
+                                          size: AppSizes.iconMD),
+                                      label: '설정',
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                  child: SafeArea(
-                    top: false,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        NavigationBar(
-                          selectedIndex: currentIndex,
-                          labelBehavior:
-                              NavigationDestinationLabelBehavior.alwaysShow,
-                          onDestinationSelected: (index) async {
-                            if (ref.read(quickEntrySubmitStateProvider)) return;
-                            if (ref.read(quickEntryFormProvider).editingId != null &&
-                                !await ref.read(quickEntryExitCoordinatorProvider).confirmExit()) {
-                              return;
-                            }
-                            if (!context.mounted) return;
-                            if (ref.read(quickEntryFormProvider).editingId == null) {
-                              ref.read(quickEntryFormProvider.notifier).abandonFailedSaveRestoration();
-                            }
-                            switch (index) {
-                              case 0:
-                                context.go('/');
-                                return;
-                              case 1:
-                                context.go('/timeline');
-                                return;
-                              case 2:
-                                context.go('/tools');
-                                return;
-                              case 3:
-                                context.go('/settings');
-                                return;
-                            }
-                          },
-                          destinations: const [
-                            NavigationDestination(
-                              icon: Icon(Icons.home_outlined, size: AppSizes.iconMD),
-                              selectedIcon: Icon(Icons.home_rounded, size: AppSizes.iconMD),
-                              label: '홈',
-                            ),
-                            NavigationDestination(
-                              icon: Icon(Icons.receipt_long_outlined, size: AppSizes.iconMD),
-                              selectedIcon:
-                                  Icon(Icons.receipt_long_rounded, size: AppSizes.iconMD),
-                              label: '내역',
-                            ),
-                            NavigationDestination(
-                              icon: Icon(Icons.menu_outlined, size: AppSizes.iconMD),
-                              selectedIcon: Icon(Icons.menu_rounded, size: AppSizes.iconMD),
-                              label: '도구',
-                            ),
-                            NavigationDestination(
-                              icon: Icon(Icons.settings_outlined, size: AppSizes.iconMD),
-                              selectedIcon:
-                                  Icon(Icons.settings_rounded, size: AppSizes.iconMD),
-                              label: '설정',
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
                 ),
-              ),
-            ),
-          ),
-          ),
         ), // RepaintBoundary
       ),
     );
@@ -288,6 +313,7 @@ class _AppShellState extends ConsumerState<AppShell>
     if (event is! PointerScrollEvent || !_primaryScrollController.hasClients) {
       return;
     }
+    if (_primaryScrollController.positions.length != 1) return;
 
     final position = _primaryScrollController.position;
     final targetOffset = (position.pixels + event.scrollDelta.dy).clamp(
@@ -302,30 +328,30 @@ class _AppShellState extends ConsumerState<AppShell>
     _primaryScrollController.jumpTo(targetOffset);
   }
 
-  Future<bool> _handleBackPressed(BuildContext context, String location) async {
-    if (ref.read(quickEntrySubmitStateProvider)) return false;
+  Future<void> _handleBackPressed(BuildContext context, String location) async {
+    if (ref.read(quickEntrySubmitStateProvider)) return;
     final router = GoRouter.of(context);
 
     if (location.startsWith('/quick-entry') &&
         ref.read(quickEntryFormProvider).editingId != null) {
-      final allowed = await ref.read(quickEntryExitCoordinatorProvider).confirmExit();
-      if (!allowed || !context.mounted) return false;
+      final allowed =
+          await ref.read(quickEntryExitCoordinatorProvider).confirmExit();
+      if (!allowed || !context.mounted) return;
     }
 
-    if (location.startsWith('/quick-entry') &&
-        ref.read(quickEntryFormProvider).editingId == null) {
+    if (location.startsWith('/quick-entry')) {
       ref.read(quickEntryFormProvider.notifier).abandonFailedSaveRestoration();
     }
 
     if (router.canPop()) {
       router.pop();
-      return false;
+      return;
     }
 
     if (!_isHomeLocation(location)) {
       _lastBackPressedAt = null;
       context.go('/');
-      return false;
+      return;
     }
 
     final now = DateTime.now();
@@ -334,7 +360,8 @@ class _AppShellState extends ConsumerState<AppShell>
         now.difference(lastBackPressedAt) <= _exitGracePeriod;
 
     if (shouldExit) {
-      return true;
+      await SystemNavigator.pop();
+      return;
     }
 
     _lastBackPressedAt = now;
@@ -347,7 +374,6 @@ class _AppShellState extends ConsumerState<AppShell>
           behavior: SnackBarBehavior.floating,
         ),
       );
-    return false;
   }
 
   bool _isHomeLocation(String location) {

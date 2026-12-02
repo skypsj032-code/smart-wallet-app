@@ -2,7 +2,6 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
-import '../../app/theme/app_colors.dart';
 import '../../app/theme/app_opacity.dart';
 import '../../app/theme/app_radius.dart';
 import '../../app/theme/app_shadows.dart';

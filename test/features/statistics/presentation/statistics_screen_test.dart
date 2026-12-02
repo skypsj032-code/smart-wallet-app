@@ -6,12 +6,13 @@ import 'package:smart_wallet_app/features/statistics/application/statistics_prov
 import 'package:smart_wallet_app/features/statistics/presentation/statistics_screen.dart';
 
 void main() {
-  testWidgets('shows interpretation-first statistics layout',
+  testWidgets('leads with transaction counts and shows the period once',
       (WidgetTester tester) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           statisticsProvider.overrideWith((ref) => Stream.value(_fixture)),
+          statisticsMonthProvider.overrideWith((ref) => DateTime(2026, 5, 1)),
         ],
         child: MaterialApp(
           theme: AppTheme.light(),
@@ -24,10 +25,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('statistics-controls-panel')), findsOneWidget);
-    expect(find.text('이번 기간 흐름 해석'), findsWidgets);
-    expect(find.text('상위 흐름 카테고리'), findsOneWidget);
-    expect(find.text('핵심 숫자'), findsOneWidget);
-    expect(find.text('차트로 다시 보기'), findsOneWidget);
+    expect(find.textContaining('2026.05'), findsOneWidget);
+    expect(find.text('지출 5건 · 수입 3건'), findsOneWidget);
+    expect(find.text('상위 카테고리'), findsOneWidget);
+    expect(find.text('요약'), findsOneWidget);
+    expect(find.text('차트'), findsOneWidget);
     expect(find.text('바로 이어보기'), findsNothing);
 
     expect(find.text('급여'), findsWidgets);
@@ -59,8 +61,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('이번 기간 수입 해석'), findsWidgets);
     expect(find.text('상위 수입 카테고리'), findsOneWidget);
+    expect(find.text('지출 5건 · 수입 3건'), findsNothing);
     expect(find.text('수입 건수'), findsWidgets);
     expect(find.text('급여'), findsWidgets);
 
@@ -72,7 +74,6 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('이번 기간 소비 해석'), findsWidgets);
     expect(find.text('상위 지출 카테고리'), findsOneWidget);
     expect(find.text('지출 건수'), findsWidgets);
     expect(find.text('식비'), findsWidgets);

@@ -1,5 +1,5 @@
-import 'package:smart_wallet/features/transactions/application/quick_entry_form_provider.dart';
-import 'package:smart_wallet/features/transactions/data/transaction_repository_interface.dart';
+import 'package:smart_wallet_app/features/transactions/application/quick_entry_form_provider.dart';
+import 'package:smart_wallet_app/features/transactions/data/transaction_repository_interface.dart';
 
 /// 테스트용 TransactionRepository mock.
 ///

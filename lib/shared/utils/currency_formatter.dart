@@ -1,5 +1,9 @@
 String formatCurrency(int amount) {
   final sign = amount < 0 ? '-' : '';
+  return '$sign₩${formatAbsoluteAmount(amount)}';
+}
+
+String formatAbsoluteAmount(int amount) {
   final raw = amount.abs().toString();
   final buffer = StringBuffer();
 
@@ -11,5 +15,5 @@ String formatCurrency(int amount) {
     }
   }
 
-  return '$sign₩$buffer';
+  return buffer.toString();
 }

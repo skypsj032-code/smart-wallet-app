@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'app_colors.dart';
 import 'app_mood.dart';
@@ -20,8 +21,8 @@ abstract final class AppTheme {
       onPrimary: isDark ? AppColors.ink : Colors.white,
       secondary: AppColors.softHighlight,
       onSecondary: AppColors.ink,
-      error: AppColors.expense,
-      onError: Colors.white,
+      error: isDark ? const Color(0xFFFFB4A7) : const Color(0xFF9B3B2C),
+      onError: isDark ? const Color(0xFF541D13) : Colors.white,
       surface: isDark ? AppColors.cardDark : AppColors.cardLight,
       onSurface: isDark ? const Color(0xFFF2F8FF) : AppColors.ink,
       surfaceContainerLowest:
@@ -55,9 +56,9 @@ abstract final class AppTheme {
       extensions: [mood],
       scaffoldBackgroundColor: Colors.transparent,
       canvasColor: Colors.transparent,
-      splashFactory: NoSplash.splashFactory,
-      highlightColor: Colors.transparent,
       appBarTheme: AppBarTheme(
+        systemOverlayStyle:
+            isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
         centerTitle: false,
         backgroundColor: Colors.transparent,
         foregroundColor: isDark ? Colors.white : const Color(0xFF173B5A),

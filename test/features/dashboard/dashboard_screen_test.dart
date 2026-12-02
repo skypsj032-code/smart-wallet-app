@@ -37,6 +37,10 @@ void main() {
 
     await tester.pump();
 
+    expect(find.textContaining('48%가 생활비'), findsNothing);
+    await tester.tap(find.text('소비 흐름'));
+    await tester.pumpAndSettle();
+
     expect(
       find.text('이번 달은 생활비가 아주 길게 표시되는 카테고리 이름 쪽 지출이 먼저 커졌어요.'),
       findsOneWidget,

@@ -16,7 +16,7 @@ void main() {
 
     expect(
       label,
-      'Statistics controls. Range: this month. Reference month: 2026.05. Filter: all transactions.',
+      '통계 조건. 한 달. 2026년 5월 기준. 전체 거래.',
     );
   });
 
@@ -26,7 +26,7 @@ void main() {
       value: '300,000원',
     );
 
-    expect(label, 'Statistics metric. 총수입: 300,000원.');
+    expect(label, '총수입 300,000원');
   });
 
   testWidgets('statistics screen exposes controls and metric semantics',
@@ -53,12 +53,12 @@ void main() {
 
     expect(
       find.bySemanticsLabel(
-        'Statistics controls. Range: this month. Reference month: 2026.05. Filter: all transactions.',
+        '통계 조건. 한 달. 2026년 5월 기준. 전체 거래.',
       ),
       findsOneWidget,
     );
     expect(
-      find.bySemanticsLabel('Statistics metric. 총수입: 300,000원.'),
+      find.bySemanticsLabel('총수입 300,000원'),
       findsOneWidget,
     );
 

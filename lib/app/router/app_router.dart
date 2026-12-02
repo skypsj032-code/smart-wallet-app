@@ -31,6 +31,7 @@ const _kRouteTabIndex = <String, int>{
   '/': 0,
   '/quick-entry': 0, // 모달 — 탭 변경 없음
   '/timeline': 1,
+  '/timeline/search': 1,
   '/tools': 2,
   '/calendar': 2,
   '/statistics': 2,
@@ -54,6 +55,17 @@ int routeTabIndex(String location) {
 }
 
 final appRouterProvider = Provider<GoRouter>((ref) {
+  final tabs = PageStorageBucket();
+  CustomTransitionPage<T> shellPage<T>({
+    required GoRouterState state,
+    required Widget child,
+    Offset offset = const Offset(0.025, 0),
+  }) =>
+      _buildShellPage<T>(
+        state: state,
+        child: PageStorage(bucket: tabs, child: child),
+        offset: offset,
+      );
   final router = GoRouter(
     initialLocation: '/',
     redirect: (context, state) {
@@ -94,78 +106,91 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             path: '/',
             name: 'dashboard',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const DashboardScreen()),
+                shellPage(state: state, child: const DashboardScreen()),
           ),
           GoRoute(
             path: '/quick-entry',
             name: 'quick-entry',
-            pageBuilder: (context, state) =>
-                _buildModalPage(state: state, child: const QuickEntryScreen()),
+            pageBuilder: (context, state) => shellPage<bool>(
+              state: state,
+              child: const QuickEntryScreen(),
+              offset: const Offset(0, 0.045),
+            ),
           ),
           GoRoute(
             path: '/calendar',
             name: 'calendar',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const CalendarScreen()),
+                shellPage(state: state, child: const CalendarScreen()),
           ),
           GoRoute(
             path: '/timeline',
             name: 'timeline',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const TimelineScreen()),
+                shellPage(state: state, child: const TimelineScreen()),
+            routes: [
+              GoRoute(
+                path: 'search',
+                name: 'timeline-search',
+                pageBuilder: (context, state) => shellPage(
+                  state: state,
+                  child: const SearchScreen(autofocus: true),
+                ),
+              ),
+            ],
           ),
           GoRoute(
             path: '/search',
             name: 'search',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const SearchScreen()),
+                shellPage(state: state, child: const SearchScreen()),
           ),
           GoRoute(
             path: '/accounts',
             name: 'accounts',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const AccountsScreen()),
+                shellPage(state: state, child: const AccountsScreen()),
           ),
           GoRoute(
             path: '/tools',
             name: 'tools',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const ToolsScreen()),
+                shellPage(state: state, child: const ToolsScreen()),
           ),
           GoRoute(
             path: '/settings',
             name: 'settings',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const SettingsScreen()),
+                shellPage(state: state, child: const SettingsScreen()),
           ),
           GoRoute(
             path: '/statistics',
             name: 'statistics',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const StatisticsScreen()),
+                shellPage(state: state, child: const StatisticsScreen()),
           ),
           GoRoute(
             path: '/ocr-capture',
             name: 'ocr-capture',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const OcrCaptureScreen()),
+                shellPage(state: state, child: const OcrCaptureScreen()),
           ),
           GoRoute(
             path: '/ocr-review',
             name: 'ocr-review',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const OcrReviewScreen()),
+                shellPage(state: state, child: const OcrReviewScreen()),
           ),
           GoRoute(
             path: '/budgets',
             name: 'budgets',
             pageBuilder: (context, state) =>
-                _buildShellPage(state: state, child: const BudgetScreen()),
+                shellPage(state: state, child: const BudgetScreen()),
           ),
           GoRoute(
             path: '/recurring-expenses',
             name: 'recurring-expenses',
-            pageBuilder: (context, state) => _buildShellPage(
+            pageBuilder: (context, state) => shellPage(
               state: state,
               child: const RecurringExpensesScreen(),
             ),
@@ -173,7 +198,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/notification-history',
             name: 'notification-history',
-            pageBuilder: (context, state) => _buildShellPage(
+            pageBuilder: (context, state) => shellPage(
               state: state,
               child: const NotificationHistoryScreen(),
             ),
@@ -181,7 +206,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/dev/design',
             name: 'dev-design',
-            pageBuilder: (context, state) => _buildShellPage(
+            pageBuilder: (context, state) => shellPage(
               state: state,
               child: const DesignSystemScreen(),
             ),
@@ -199,30 +224,32 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   return router;
 });
 
-CustomTransitionPage<void> _buildShellPage({
+CustomTransitionPage<T> _buildShellPage<T>({
   required GoRouterState state,
   required Widget child,
+  Offset offset = const Offset(0.025, 0),
 }) {
-  return CustomTransitionPage<void>(
+  return CustomTransitionPage<T>(
     key: state.pageKey,
     child: child,
     transitionDuration: AppMotion.normal,
     reverseTransitionDuration: AppMotion.fast,
     transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: AppMotion.decelerate,
-        reverseCurve: AppMotion.accelerate,
+      if (MediaQuery.disableAnimationsOf(context)) return child;
+      final incoming = animation.drive(CurveTween(
+        curve: const Interval(0.2, 1, curve: AppMotion.decelerate),
+      ));
+      final outgoing = secondaryAnimation.drive(
+        Tween(begin: 1.0, end: 0.0).chain(CurveTween(
+          curve: const Interval(0, 0.45, curve: AppMotion.standard),
+        )),
       );
-      return ColoredBox(
-        color: Theme.of(context).scaffoldBackgroundColor,
+      return FadeTransition(
+        opacity: outgoing,
         child: FadeTransition(
-          opacity: curved,
+          opacity: incoming,
           child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0.025, 0),
-              end: Offset.zero,
-            ).animate(curved),
+            position: incoming.drive(Tween(begin: offset, end: Offset.zero)),
             child: child,
           ),
         ),
@@ -239,32 +266,5 @@ NoTransitionPage<void> _buildTransitionPage({
   return NoTransitionPage<void>(
     key: state.pageKey,
     child: child,
-  );
-}
-
-/// 하단에서 슬라이드 올라오는 모달 스타일 페이지 (퀵 입력 전용)
-CustomTransitionPage<void> _buildModalPage({
-  required GoRouterState state,
-  required Widget child,
-}) {
-  return CustomTransitionPage<void>(
-    key: state.pageKey,
-    child: child,
-    transitionDuration: const Duration(milliseconds: 300),
-    reverseTransitionDuration: const Duration(milliseconds: 250),
-    transitionsBuilder: (context, animation, secondaryAnimation, child) {
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      );
-      return SlideTransition(
-        position: Tween<Offset>(
-          begin: const Offset(0, 1),
-          end: Offset.zero,
-        ).animate(curved),
-        child: child,
-      );
-    },
   );
 }

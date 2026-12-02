@@ -13,10 +13,8 @@ import '../../notifications/data/notification_channel.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/database/providers/database_providers.dart';
-import '../../../shared/widgets/app_hero_panel.dart';
 import '../../../shared/widgets/app_scaffold.dart';
 import '../../../shared/widgets/app_section_intro.dart';
-import '../../../shared/widgets/app_status_chip.dart';
 import '../../../shared/widgets/app_utility_group.dart';
 import '../application/backup_service.dart';
 import '../application/settings_provider.dart';
@@ -31,38 +29,6 @@ final _recentNotificationCountProvider = FutureProvider.autoDispose<int>((ref) {
   return database.countRecentNotificationHistories(dayRange: 30);
 });
 
-String settingsActionSemanticLabel({
-  required String title,
-  String? subtitle,
-}) {
-  final buffer = StringBuffer('Open $title.');
-  if (subtitle != null && subtitle.trim().isNotEmpty) {
-    buffer.write(' ${subtitle.trim()}');
-  }
-  return buffer.toString();
-}
-
-String appLockSemanticLabel({
-  required bool enabled,
-  required bool sessionUnlocked,
-}) {
-  if (!enabled) {
-    return 'App lock settings. Lock is off. Double tap to configure a 4-digit PIN lock.';
-  }
-  if (sessionUnlocked) {
-    return 'App lock settings. Lock is on and the current session is unlocked. Double tap to manage the PIN or lock now.';
-  }
-  return 'App lock settings. Lock is on and the current session is locked. Double tap to manage the PIN.';
-}
-
-String restoreActionSemanticLabel() {
-  return 'Restore from backup. This action will replace the current wallet data and create a safety backup before restoring.';
-}
-
-String themeModeSemanticLabel(String currentMode) {
-  return 'Theme mode settings. Current mode: $currentMode. Double tap to follow the device setting or switch between light and dark mode.';
-}
-
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
@@ -74,13 +40,11 @@ class SettingsScreen extends ConsumerWidget {
     return AppScaffold(
       title: '설정',
       body: ListView(
+        key: const PageStorageKey('settings-scroll'),
         padding: const EdgeInsets.all(AppSpacing.md),
         children: [
-          const _SettingsHeroCard(),
-          const SizedBox(height: AppSpacing.lg),
           const AppSectionIntro(
             title: '데이터 안전',
-            subtitle: '백업을 만들고 거래 내역을 내보내거나 가져와요.',
           ),
           const SizedBox(height: AppSpacing.sm),
           AppUtilityGroup(
@@ -88,8 +52,8 @@ class SettingsScreen extends ConsumerWidget {
               _SettingsActionTile(
                 icon: Icons.file_upload_outlined,
                 color: AppColors.primary,
-                title: 'JSON 백업 만들기',
-                subtitle: '현재 데이터를 안전한 파일로 저장합니다.',
+                title: '백업 만들기',
+                subtitle: '거래와 설정을 파일로 저장해요.',
                 onTap: () => _exportBackup(context, ref),
               ),
               _SettingsActionTile(
@@ -106,16 +70,18 @@ class SettingsScreen extends ConsumerWidget {
                 subtitle: '다른 앱에서 내보낸 CSV를 불러옵니다.',
                 onTap: () => _importCsv(context),
               ),
+              _SettingsActionTile(
+                icon: Icons.restore_rounded,
+                color: AppColors.expense,
+                title: '백업에서 복원',
+                subtitle: '복원 전에 현재 데이터를 백업해요.',
+                onTap: () => _restoreBackup(context, ref),
+              ),
             ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          _RestoreActionCard(
-            onTap: () => _restoreBackup(context, ref),
           ),
           const SizedBox(height: AppSpacing.lg),
           const AppSectionIntro(
             title: '보안',
-            subtitle: '앱 잠금과 PIN 상태를 한 번에 관리합니다.',
           ),
           const SizedBox(height: AppSpacing.sm),
           appSettingsAsync.when(
@@ -151,8 +117,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           const SizedBox(height: AppSpacing.lg),
           const AppSectionIntro(
-            title: '알림 자동 기록',
-            subtitle: '카드·은행 알림을 읽어 거래를 자동으로 제안합니다.',
+            title: '결제 알림',
           ),
           const SizedBox(height: AppSpacing.sm),
           const _NotificationListenerCard(),
@@ -168,14 +133,13 @@ class SettingsScreen extends ConsumerWidget {
                       loading: () => '감지된 알림 목록을 확인하고 거래로 연결합니다.',
                       error: (_, __) => '감지된 알림 목록을 확인하고 거래로 연결합니다.',
                     ),
-                onTap: () => context.go('/notification-history'),
+                onTap: () => context.push('/notification-history'),
               ),
             ],
           ),
           const SizedBox(height: AppSpacing.lg),
           const AppSectionIntro(
             title: '화면',
-            subtitle: '앱의 분위기를 현재 환경에 맞게 조정합니다.',
           ),
           const SizedBox(height: AppSpacing.sm),
           appSettingsAsync.when(
@@ -209,7 +173,7 @@ class SettingsScreen extends ConsumerWidget {
                 color: AppColors.info,
                 title: '디자인 시스템',
                 subtitle: '색상, 타이포그래피, 컴포넌트를 한눈에 확인합니다.',
-                onTap: () => context.go('/dev/design'),
+                onTap: () => context.push('/dev/design'),
               ),
             ],
           ),
@@ -354,7 +318,7 @@ class SettingsScreen extends ConsumerWidget {
                 Navigator.of(dialogContext).pop();
               }
             },
-            child: const Text('드라이브로 보내기'),
+            child: const Text('드라이브에 공유'),
           ),
           TextButton(
             onPressed: () async {
@@ -464,8 +428,8 @@ class SettingsScreen extends ConsumerWidget {
           title: const Text('백업에서 복원할까요?'),
           content: SingleChildScrollView(
             child: Text(
-              '복원을 시작하면 현재 데이터가 선택한 백업 내용으로 교체됩니다.\n'
-              '문제가 생기면 복원 직전에 만든 안전 백업으로 되돌릴 수 있습니다.\n\n'
+              '현재 데이터가 선택한 백업의 내용으로 바뀌어요.\n'
+              '복원 전에 현재 데이터를 안전 백업으로 저장해요.\n\n'
               '파일: $filePath\n'
               '백업 버전: ${preview.backupVersion}\n'
               '스키마 버전: ${preview.schemaVersion}\n'
@@ -526,15 +490,13 @@ class SettingsScreen extends ConsumerWidget {
         title: const Text('복원이 완료되었습니다'),
         content: SingleChildScrollView(
           child: Text(
-            '현재 데이터가 백업 내용으로 교체되었습니다.\n\n'
             '안전 백업 위치: ${safetyBackup.file.path}\n'
             '안전 백업 파일명: ${safetyBackup.payload.fileName}\n\n'
             '복원된 항목\n'
             '- 거래 ${summary.transactionCount}개\n'
             '- 카테고리 ${summary.categoryCount}개\n'
             '- 예산 ${summary.budgetCount}개\n'
-            '- 계좌 ${summary.accountCount}개\n\n'
-            '안전 백업 파일은 나중에 다시 공유할 수 있습니다.',
+            '- 계좌 ${summary.accountCount}개',
           ),
         ),
         actions: [
@@ -642,11 +604,13 @@ class SettingsScreen extends ConsumerWidget {
                 Navigator.of(dialogContext).pop();
               }
             },
-            child: const Text('드라이브로 보내기'),
+            child: const Text('드라이브에 공유'),
           ),
           TextButton(
             onPressed: () async {
-              await ref.read(transactionExportServiceProvider).shareCsvFile(file);
+              await ref
+                  .read(transactionExportServiceProvider)
+                  .shareCsvFile(file);
               if (dialogContext.mounted) {
                 Navigator.of(dialogContext).pop();
               }
@@ -659,18 +623,6 @@ class SettingsScreen extends ConsumerWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _SettingsHeroCard extends StatelessWidget {
-  const _SettingsHeroCard();
-
-  @override
-  Widget build(BuildContext context) {
-    return const AppHeroPanel(
-      title: '가계부 설정',
-      body: '백업, 앱 잠금과 화면 모드를 관리해요.',
     );
   }
 }
@@ -692,14 +644,8 @@ class _AppLockCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      container: true,
-      label: appLockSemanticLabel(
-        enabled: enabled,
-        sessionUnlocked: sessionUnlocked,
-      ),
-      child: Card(
-        child: Padding(
+    return Card(
+      child: Padding(
         padding: const EdgeInsets.all(AppSpacing.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -711,18 +657,12 @@ class _AppLockCard extends StatelessWidget {
               secondary: const Icon(Icons.lock_outline),
               title: const Text('앱 잠금'),
               subtitle: Text(
-                enabled
-                    ? '앱을 다시 열 때 4자리 PIN을 요청합니다.'
-                    : '기기에서만 잠금을 사용하지 않는 상태입니다.',
+                !enabled
+                    ? '4자리 PIN으로 앱을 잠글 수 있어요.'
+                    : sessionUnlocked
+                        ? '앱을 다시 열 때 4자리 PIN이 필요해요.'
+                        : '다음 화면에서 PIN을 입력해 주세요.',
               ),
-            ),
-            Text(
-              enabled
-                  ? sessionUnlocked
-                      ? '현재 세션은 잠금이 해제된 상태입니다.'
-                      : '현재 세션은 잠겨 있습니다. 다음 화면 전환부터 PIN이 필요합니다.'
-                  : '앱 잠금을 다시 켜면 민감한 화면을 한 겹 더 보호할 수 있습니다.',
-              style: Theme.of(context).textTheme.bodySmall,
             ),
             if (enabled) ...[
               const SizedBox(height: AppSpacing.sm),
@@ -743,106 +683,8 @@ class _AppLockCard extends StatelessWidget {
                   ),
                 ],
               ),
-            ] else ...[
-              const SizedBox(height: AppSpacing.sm),
-              Text(
-                '잠금을 켜도 현재 세션은 바로 닫히지 않습니다. 설정한 뒤에는 다음 사용부터 적용됩니다.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
             ],
           ],
-        ),
-      ),
-      ),
-    );
-  }
-}
-
-class _RestoreActionCard extends StatelessWidget {
-  const _RestoreActionCard({
-    required this.onTap,
-  });
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    const color = AppColors.expense;
-    final theme = Theme.of(context);
-
-    return Semantics(
-      container: true,
-      label: restoreActionSemanticLabel(),
-      child: Card(
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: color.withValues(alpha: 0.35)),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.md),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    backgroundColor: color.withValues(alpha: 0.12),
-                    child: const Icon(Icons.restore_rounded, color: color),
-                  ),
-                  const SizedBox(width: AppSpacing.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '백업에서 복원',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '선택한 JSON 백업으로 현재 데이터를 교체합니다.',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  const AppStatusChip(
-                    label: '신중',
-                    dotColor: AppColors.warning,
-                  ),
-                ],
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              Text(
-                '복원 전에 자동으로 안전 백업을 한 번 더 남기므로, 실수했을 때 되돌릴 여지를 확보합니다.',
-                style: theme.textTheme.bodyMedium,
-              ),
-              const SizedBox(height: AppSpacing.md),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: color,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      vertical: AppSpacing.md,
-                      horizontal: AppSpacing.md,
-                    ),
-                  ),
-                  onPressed: onTap,
-                  icon: const Icon(Icons.file_download_outlined),
-                  label: const Text('복원 시작'),
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );
@@ -866,33 +708,29 @@ class _SettingsActionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      label: settingsActionSemanticLabel(title: title, subtitle: subtitle),
-      child: ListTile(
-        onTap: onTap,
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.md,
-          vertical: AppSpacing.xs,
-        ),
-        leading: CircleAvatar(
-          backgroundColor: color.withValues(alpha: 0.12),
-          child: Icon(icon, color: color),
-        ),
-        title: Text(
-          title,
-          style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
-              ),
-        ),
-        subtitle: subtitle != null
-            ? Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(subtitle!),
-              )
-            : null,
-        trailing: const Icon(Icons.chevron_right_rounded),
+    return ListTile(
+      onTap: onTap,
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.xs,
       ),
+      leading: CircleAvatar(
+        backgroundColor: color.withValues(alpha: 0.12),
+        child: Icon(icon, color: color),
+      ),
+      title: Text(
+        title,
+        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+      ),
+      subtitle: subtitle != null
+          ? Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(subtitle!),
+            )
+          : null,
+      trailing: const Icon(Icons.chevron_right_rounded),
     );
   }
 }
@@ -908,64 +746,54 @@ class _ThemeModeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Semantics(
-      container: true,
-      label: themeModeSemanticLabel(currentMode),
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.md,
-          vertical: AppSpacing.xs,
+    const modes = {
+      'system': '기기 설정',
+      'light': '라이트',
+      'dark': '다크',
+    };
+
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.xs,
+      ),
+      leading: CircleAvatar(
+        backgroundColor: AppColors.primary.withValues(alpha: 0.12),
+        child: Icon(
+          currentMode == 'dark'
+              ? Icons.dark_mode_outlined
+              : currentMode == 'light'
+                  ? Icons.light_mode_outlined
+                  : Icons.brightness_auto_outlined,
+          color: AppColors.primary,
         ),
-        leading: CircleAvatar(
-          backgroundColor: AppColors.primary.withValues(alpha: 0.12),
-          child: Icon(
-            currentMode == 'dark'
-                ? Icons.dark_mode_outlined
-                : currentMode == 'light'
-                    ? Icons.light_mode_outlined
-                    : Icons.brightness_auto_outlined,
-            color: AppColors.primary,
-          ),
-        ),
-        title: Text(
+      ),
+      title: ExcludeSemantics(
+        child: Text(
           '화면 모드',
           style: Theme.of(context).textTheme.titleSmall?.copyWith(
                 fontWeight: FontWeight.w700,
               ),
         ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: Text(_modeLabel(currentMode)),
-        ),
-        trailing: DropdownButton<String>(
-          value: currentMode,
-          underline: const SizedBox.shrink(),
-          items: const [
-            DropdownMenuItem(value: 'system', child: Text('시스템')),
-            DropdownMenuItem(value: 'light', child: Text('라이트')),
-            DropdownMenuItem(value: 'dark', child: Text('다크')),
-          ],
-          onChanged: (value) {
-            if (value != null) onChanged(value);
-          },
-        ),
+      ),
+      trailing: DropdownButton<String>(
+        value: currentMode,
+        underline: const SizedBox.shrink(),
+        items: [
+          for (final mode in modes.entries)
+            DropdownMenuItem(value: mode.key, child: Text(mode.value)),
+        ],
+        selectedItemBuilder: (_) => [
+          for (final label in modes.values)
+            Text(label, semanticsLabel: '화면 모드, $label'),
+        ],
+        onChanged: (value) {
+          if (value != null) onChanged(value);
+        },
       ),
     );
   }
-
-  String _modeLabel(String mode) {
-    switch (mode) {
-      case 'light':
-        return '밝은 화면으로 표시합니다.';
-      case 'dark':
-        return '어두운 화면으로 표시합니다.';
-      default:
-        return '기기 설정에 따라 자동으로 맞춥니다.';
-    }
-  }
 }
-
-// ── 알림 자동 기록 카드 ──────────────────────────────────────────────
 
 class _NotificationListenerCard extends ConsumerStatefulWidget {
   const _NotificationListenerCard();
@@ -1051,17 +879,20 @@ class _NotificationListenerCardState
               onChanged: (value) async {
                 if (value) {
                   // 권한 확인 후 활성화
-                  final granted = await NotificationChannel.isPermissionGranted();
+                  final granted =
+                      await NotificationChannel.isPermissionGranted();
                   if (!granted && context.mounted) {
                     await _showPermissionDialog(context);
                     return;
                   }
                 }
-                ref.read(notificationListenerEnabledProvider.notifier).toggle(value);
+                ref
+                    .read(notificationListenerEnabledProvider.notifier)
+                    .toggle(value);
               },
               secondary: const Icon(Icons.notifications_active_outlined),
               title: const Text('결제 알림 감지'),
-              subtitle: const Text('지원하는 카드·은행 앱의 알림을 확인 목록에 모아요. 거래는 확인 후 기록됩니다.'),
+              subtitle: const Text('확인한 거래만 기록해요.'),
             ),
             permissionAsync.when(
               data: (granted) {
@@ -1094,7 +925,8 @@ class _NotificationListenerCardState
                     ),
                     const SizedBox(height: AppSpacing.sm),
                     OutlinedButton.icon(
-                      onPressed: () => NotificationChannel.openPermissionSettings(),
+                      onPressed: () =>
+                          NotificationChannel.openPermissionSettings(),
                       icon: const Icon(Icons.open_in_new_rounded, size: 16),
                       label: const Text('권한 설정 열기'),
                     ),

@@ -376,13 +376,24 @@ class AppDatabase extends _$AppDatabase {
   }
 
   // ── 타임라인 ────────────────────────────────────────────────────────────────
-  Stream<int> watchTimelineTransactionCount({String? typeFilter}) {
-    final countExpression = transactions.localId.count();
+  Stream<int> watchTimelineTransactionCount({String? typeFilter}) =>
+      watchTimelineTotals(typeFilter: typeFilter).map((totals) => totals.count);
+
+  Stream<({int count, int income, int expense})> watchTimelineTotals({
+    String? typeFilter,
+  }) {
+    final count = transactions.localId.count();
+    final income = transactions.amount.sum(filter: transactions.type.equals('income'));
+    final expense = transactions.amount.sum(filter: transactions.type.equals('expense'));
     final query = selectOnly(transactions)
-      ..addColumns([countExpression])
+      ..addColumns([count, income, expense])
       ..where(_timelineFilterExpression(transactions, typeFilter));
 
-    return query.watchSingle().map((row) => row.read(countExpression) ?? 0);
+    return query.watchSingle().map((row) => (
+      count: row.read(count) ?? 0,
+      income: row.read(income) ?? 0,
+      expense: row.read(expense) ?? 0,
+    ));
   }
 
   Stream<List<Transaction>> watchTimelineTransactions({

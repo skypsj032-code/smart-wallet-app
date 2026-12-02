@@ -11,6 +11,8 @@ import 'package:smart_wallet_app/core/database/app_database.dart';
 import 'package:smart_wallet_app/features/budgets/application/budget_provider.dart';
 import 'package:smart_wallet_app/features/notifications/application/notification_parser.dart';
 import 'package:smart_wallet_app/features/notifications/application/notification_provider.dart';
+import 'package:smart_wallet_app/features/ocr/application/ocr_capture_provider.dart';
+import 'package:smart_wallet_app/features/ocr/data/ocr_draft_repository.dart';
 import 'package:smart_wallet_app/features/root/presentation/app_shell.dart';
 import 'package:smart_wallet_app/features/settings/application/settings_provider.dart';
 import 'package:smart_wallet_app/features/transactions/application/quick_entry_form_provider.dart';
@@ -24,22 +26,104 @@ void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
   setUp(() => SharedPreferences.setMockInitialValues(const {}));
 
-  testWidgets('quick amount continues to review before saving', (tester) async {
+  testWidgets('home entry keeps the focused field and save above the keyboard',
+      (tester) async {
     final harness = await _Harness.open(tester);
-    await tester.binding.setSurfaceSize(const Size(360, 800));
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.binding.setSurfaceSize(const Size(320, 620));
     await tester.pumpAndSettle();
-    final field = find.byWidgetPredicate((widget) =>
-        widget is TextField && widget.decoration?.hintText == '금액');
-    await tester.enterText(field, '12300');
+    await tester.tap(find.text('기록하기'));
     await tester.pumpAndSettle();
-    final next = find.widgetWithText(FilledButton, '다음');
-    expect(next, findsOneWidget);
-    expect(tester.getSize(next).height, greaterThanOrEqualTo(48));
-    await tester.tap(next);
+
+    final amount = find.byWidgetPredicate(
+        (widget) => widget is TextField && widget.decoration?.hintText == '0');
+    final memo = find.byWidgetPredicate((widget) =>
+        widget is TextField && widget.decoration?.labelText == '메모');
+    final save = find.text('거래 저장하기');
+    expect(tester.widget<TextField>(amount).focusNode?.hasFocus, isTrue);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 270);
+    addTearDown(tester.view.resetViewInsets);
     await tester.pumpAndSettle();
-    expect(find.byType(QuickEntryScreen), findsOneWidget);
-    expect(harness.container.read(quickEntryFormProvider).amount, '12300');
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(tester.getBottomLeft(save).dy, lessThanOrEqualTo(350));
+    final accountChoice = find.widgetWithText(OutlinedButton, '현금');
+    final categoryChoice = find.widgetWithText(OutlinedButton, '식비');
+    expect(accountChoice.hitTestable(), findsOneWidget);
+    expect(categoryChoice.hitTestable(), findsOneWidget);
+    expect(find.descendant(of: accountChoice, matching: find.text('계좌')),
+        findsOneWidget);
+    expect(find.descendant(of: categoryChoice, matching: find.text('카테고리')),
+        findsOneWidget);
+    expect(tester.getBottomRight(accountChoice).dy,
+        lessThan(tester.getTopLeft(save).dy));
+
+    await harness.enterAmount(tester, '0');
+    final saveButton = find.ancestor(
+      of: save,
+      matching: find.bySubtype<FilledButton>(),
+    );
+    expect(tester.widget<FilledButton>(saveButton).onPressed, isNull);
+    await harness.enterAmount(tester, '12300');
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(memo).focusNode?.hasFocus, isTrue);
+    await tester.enterText(memo, '점심');
     expect(harness.repository.creates, isEmpty);
+
+    await tester.tap(save);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(find.text('home screen'), findsOneWidget);
+    expect(harness.repository.creates.single.amount, '12300');
+    expect(harness.repository.creates.single.memo, '점심');
+    final clearedDraft = harness.container.read(quickEntryFormProvider);
+    expect(clearedDraft.accountId, isNull);
+    expect(clearedDraft.categoryId, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'landscape with a large font can scroll to save above the keyboard',
+      (tester) async {
+    final harness = await _Harness.open(tester);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.binding.setSurfaceSize(const Size(620, 320));
+    harness.router.push('/quick-entry');
+    await tester.pumpAndSettle();
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final amount = find.widgetWithText(TextField, '금액');
+    expect(amount.hitTestable(), findsOneWidget);
+    await harness.enterAmount(tester, '12300');
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    final save = find.text('거래 저장하기');
+    final saveButton = find.ancestor(
+      of: save,
+      matching: find.bySubtype<FilledButton>(),
+    );
+    await tester.scrollUntilVisible(saveButton, 30,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    expect(save.hitTestable(), findsOneWidget);
+    expect(tester.getBottomLeft(saveButton).dy, lessThanOrEqualTo(140));
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    await tester.tap(save);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(harness.repository.creates.single.amount, '12300');
+    expect(find.text('home screen'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('new expense screen uses a clear Korean heading', (tester) async {
@@ -48,6 +132,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('지출 기록'), findsOneWidget);
     expect(find.text('EXPANDED ENTRY'), findsNothing);
+  });
+
+  testWidgets('editing an uncategorized transaction keeps its category empty',
+      (tester) async {
+    final harness = await _Harness.open(tester, categoryId: null);
+    await harness.edit(tester);
+    expect(find.widgetWithText(OutlinedButton, '미분류'), findsOneWidget);
+    await tester.tap(find.text('거래 수정하기'));
+    await tester.pumpAndSettle();
+    expect(harness.repository.updates.single.categoryId, isNull);
   });
 
   testWidgets('back asks before discarding a transaction edit', (tester) async {
@@ -74,7 +168,8 @@ void main() {
     expect(harness.container.read(quickEntryFormProvider).editingId, isNull);
   });
 
-  testWidgets('switching tabs can save an edit before navigating', (tester) async {
+  testWidgets('switching tabs can save an edit before navigating',
+      (tester) async {
     final harness = await _Harness.open(tester);
     await harness.edit(tester);
     await harness.enterAmount(tester, '12900');
@@ -91,7 +186,8 @@ void main() {
     expect(harness.repository.updates.single.amount, '12900');
   });
 
-  testWidgets('failed save keeps the edit and does not navigate', (tester) async {
+  testWidgets('failed save keeps the edit and does not navigate',
+      (tester) async {
     final harness = await _Harness.open(tester, failSave: true);
     await harness.edit(tester);
     await harness.enterAmount(tester, '5600');
@@ -104,7 +200,8 @@ void main() {
 
     expect(find.byType(QuickEntryScreen), findsOneWidget);
     expect(find.text('tools screen'), findsNothing);
-    expect(harness.container.read(quickEntryFormProvider).editingId, 'tx-original');
+    expect(harness.container.read(quickEntryFormProvider).editingId,
+        'tx-original');
     expect(harness.container.read(quickEntryFormProvider).amount, '5600');
     expect(find.text('거래를 수정하지 못했어요.'), findsOneWidget);
   });
@@ -120,7 +217,8 @@ void main() {
     await tester.tap(find.text('계속 수정'));
     await tester.pumpAndSettle();
     expect(harness.container.read(quickEntryFormProvider).amount, '7100');
-    expect(harness.container.read(quickEntryFormProvider).editingId, 'tx-original');
+    expect(harness.container.read(quickEntryFormProvider).editingId,
+        'tx-original');
   });
 
   testWidgets('app bar back offers to keep editing', (tester) async {
@@ -135,7 +233,8 @@ void main() {
     expect(harness.container.read(quickEntryFormProvider).amount, '6500');
   });
 
-  testWidgets('back from a new entry does not ask about editing', (tester) async {
+  testWidgets('back from a new entry does not ask about editing',
+      (tester) async {
     final harness = await _Harness.open(tester);
     harness.container.read(quickEntryFormProvider.notifier).reset();
     harness.router.push('/quick-entry');
@@ -153,7 +252,7 @@ void main() {
     await harness.enterAmount(tester, '6300');
     harness.router.push('/accounts');
     await tester.pumpAndSettle();
-    expect(find.text('다음'), findsNothing);
+    expect(find.text('기록하기'), findsNothing);
     expect(harness.container.read(quickEntryFormProvider).amount, '6300');
     await tester.tap(find.text('도구'));
     await tester.pumpAndSettle();
@@ -164,7 +263,8 @@ void main() {
     expect(harness.container.read(quickEntryFormProvider).amount, '6300');
   });
 
-  testWidgets('the normal save button still saves once and leaves', (tester) async {
+  testWidgets('the normal save button still saves once and leaves',
+      (tester) async {
     final harness = await _Harness.open(tester);
     await harness.edit(tester);
     await harness.enterAmount(tester, '9400');
@@ -177,12 +277,14 @@ void main() {
     expect(find.text('수정 내용을 저장할까요?'), findsNothing);
   });
 
-  testWidgets('a new notification cannot silently replace an edit', (tester) async {
+  testWidgets('a new notification cannot silently replace an edit',
+      (tester) async {
     final harness = await _Harness.open(tester);
     await harness.edit(tester);
     await harness.enterAmount(tester, '8200');
-    harness.container.read(detectedNotificationTransactionProvider.notifier).state =
-        ParsedNotificationTransaction(
+    harness.container
+        .read(detectedNotificationTransactionProvider.notifier)
+        .state = ParsedNotificationTransaction(
       amount: 2000,
       type: 'expense',
       merchant: '새 알림',
@@ -199,7 +301,8 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(harness.container.read(quickEntryFormProvider).amount, '8200');
-    expect(harness.container.read(quickEntryFormProvider).editingId, 'tx-original');
+    expect(harness.container.read(quickEntryFormProvider).editingId,
+        'tx-original');
   });
 
   testWidgets('a notification cannot replace a new entry while it is saving',
@@ -217,8 +320,9 @@ void main() {
     await tester.pump();
     expect(harness.container.read(quickEntrySubmitStateProvider), isTrue);
 
-    harness.container.read(detectedNotificationTransactionProvider.notifier).state =
-        ParsedNotificationTransaction(
+    harness.container
+        .read(detectedNotificationTransactionProvider.notifier)
+        .state = ParsedNotificationTransaction(
       amount: 2000,
       type: 'expense',
       merchant: '저장 중 알림',
@@ -230,9 +334,12 @@ void main() {
     await tester.tap(find.text('저장 중 알림'));
     await tester.pump();
     expect(harness.container.read(quickEntryFormProvider).amount, '4200');
-    expect(harness.container.read(detectedNotificationTransactionProvider), isNotNull);
+    expect(harness.container.read(detectedNotificationTransactionProvider),
+        isNotNull);
 
-    harness.container.read(detectedNotificationTransactionProvider.notifier).state = null;
+    harness.container
+        .read(detectedNotificationTransactionProvider.notifier)
+        .state = null;
     await tester.pump();
     pendingSave.complete();
     await tester.pumpAndSettle();
@@ -251,6 +358,34 @@ void main() {
     await tester.tap(find.text('거래 저장하기'));
     await tester.pumpAndSettle();
     expect(harness.repository.creates.single.amount, '4300');
+  });
+
+  testWidgets('an unavailable receipt can explicitly become a manual draft',
+      (tester) async {
+    final harness = await _Harness.open(tester, receiptUnavailable: true);
+    harness.router.push('/quick-entry');
+    await tester.pumpAndSettle();
+    await harness.enterAmount(tester, '8900');
+    final form = harness.container.read(quickEntryFormProvider.notifier);
+    form.setMemo('상품 두 개');
+    form.setReceiptOrigin('unavailable-receipt');
+    await tester.pump();
+    await tester.tap(find.text('거래 저장하기'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('이미 기록했는지 내역에서 확인해 주세요.'), findsOneWidget);
+    expect(harness.repository.creates, isEmpty);
+    await tester.tap(find.text('직접 입력으로 계속'));
+    await tester.pumpAndSettle();
+    final manual = harness.container.read(quickEntryFormProvider);
+    expect(manual.ocrDraftId, isNull);
+    expect(manual.memo, '상품 두 개');
+    expect(manual.amount, '8900');
+    expect(harness.repository.creates, isEmpty);
+    await tester.tap(find.text('거래 저장하기'));
+    await tester.pumpAndSettle();
+    expect(harness.repository.creates.single.amount, '8900');
   });
 
   testWidgets('a save finished after unlocking reports success and leaves',
@@ -300,12 +435,20 @@ void main() {
     await tester.pump();
     expect(harness.container.read(quickEntrySubmitStateProvider), isFalse);
     expect(harness.container.read(quickEntryFormProvider).amount, '5300');
-    expect(harness.container.read(quickEntryFormProvider.notifier).needsRestoreAfterLock, isTrue);
+    expect(
+        harness.container
+            .read(quickEntryFormProvider.notifier)
+            .needsRestoreAfterLock,
+        isTrue);
 
     harness.router.go('/quick-entry');
     await tester.pumpAndSettle();
     expect(harness.container.read(quickEntryFormProvider).amount, '5300');
-    expect(harness.container.read(quickEntryFormProvider.notifier).needsRestoreAfterLock, isTrue);
+    expect(
+        harness.container
+            .read(quickEntryFormProvider.notifier)
+            .needsRestoreAfterLock,
+        isTrue);
     harness.router.go('/lock');
     await tester.pumpAndSettle();
     harness.router.go('/quick-entry');
@@ -313,7 +456,11 @@ void main() {
     expect(harness.container.read(quickEntryFormProvider).amount, '5300');
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(harness.container.read(quickEntryFormProvider.notifier).needsRestoreAfterLock, isFalse);
+    expect(
+        harness.container
+            .read(quickEntryFormProvider.notifier)
+            .needsRestoreAfterLock,
+        isFalse);
   });
 
   testWidgets('locked screen preserves the pending edit until it is reopened',
@@ -327,11 +474,12 @@ void main() {
 
     harness.router.go('/quick-entry');
     await tester.pumpAndSettle();
-    expect(harness.container.read(quickEntryFormProvider).editingId, 'tx-original');
+    expect(harness.container.read(quickEntryFormProvider).editingId,
+        'tx-original');
     expect(harness.container.read(quickEntryFormProvider).amount, '7800');
     expect(find.byType(QuickEntryScreen), findsOneWidget);
-    final amountField = tester.widget<TextField>(find.byWidgetPredicate((widget) =>
-        widget is TextField && widget.decoration?.hintText == '0'));
+    final amountField = tester.widget<TextField>(find.byWidgetPredicate(
+        (widget) => widget is TextField && widget.decoration?.hintText == '0'));
     expect(amountField.controller?.text, '7800');
   });
 
@@ -356,7 +504,8 @@ void main() {
     expect(find.text('수정 내용을 저장할까요?'), findsOneWidget);
     await tester.tap(find.text('계속 수정'));
     await tester.pumpAndSettle();
-    expect(harness.container.read(quickEntryFormProvider).editingId, 'tx-original');
+    expect(harness.container.read(quickEntryFormProvider).editingId,
+        'tx-original');
   });
 }
 
@@ -367,53 +516,101 @@ class _Harness {
   final _FakeRepository repository;
 
   static Future<_Harness> open(WidgetTester tester,
-      {bool failSave = false, Completer<void>? pendingCreate}) async {
+      {bool failSave = false,
+      bool receiptUnavailable = false,
+      Completer<void>? pendingCreate,
+      String? categoryId = 'food'}) async {
     await tester.binding.setSurfaceSize(const Size(800, 1200));
-    final repository = _FakeRepository(failSave: failSave, pendingCreate: pendingCreate);
+    final repository =
+        _FakeRepository(
+          failSave: failSave,
+          pendingCreate: pendingCreate,
+          receiptUnavailable: receiptUnavailable,
+        );
     final settingsTime = DateTime(2026, 5, 5);
     final container = ProviderContainer(overrides: [
       appSettingsProvider.overrideWith((ref) => Stream.value(AppSetting(
-        id: 1, currencyCode: 'KRW', weekStart: 'monday', themeMode: 'system',
-        defaultCategorySeedVersion: 2, appLockEnabled: false,
-        biometricEnabled: false, exportIncludeDeleted: false, pinCode: null,
-        createdAt: settingsTime, lastModifiedAt: settingsTime,
-      ))),
+            id: 1,
+            currencyCode: 'KRW',
+            weekStart: 'monday',
+            themeMode: 'system',
+            defaultCategorySeedVersion: 2,
+            appLockEnabled: false,
+            biometricEnabled: false,
+            exportIncludeDeleted: false,
+            pinCode: null,
+            createdAt: settingsTime,
+            lastModifiedAt: settingsTime,
+          ))),
       transactionRepositoryProvider.overrideWithValue(repository),
+      ocrCaptureProvider.overrideWith(_IdleOcrCaptureController.new),
       quickEntryAccountsProvider.overrideWith((ref) => Stream.value(const [
-        QuickEntryAccountOption(id: 'cash', name: '현금'),
-      ])),
-      quickEntryCategoriesProvider('expense').overrideWith((ref) => Stream.value(const [
-        QuickEntryCategoryOption(id: 'food', name: '식비', type: 'expense'),
-      ])),
-      budgetSummaryProvider.overrideWith((ref) => Stream.value(const BudgetSummary(
-        monthKey: '2026-05', totalBudget: 0, totalSpent: 0, remaining: 0, items: [],
-      ))),
+            QuickEntryAccountOption(id: 'cash', name: '현금'),
+          ])),
+      quickEntryCategoriesProvider('expense')
+          .overrideWith((ref) => Stream.value(const [
+                QuickEntryCategoryOption(
+                    id: 'food', name: '식비', type: 'expense'),
+              ])),
+      budgetSummaryProvider
+          .overrideWith((ref) => Stream.value(const BudgetSummary(
+                monthKey: '2026-05',
+                totalBudget: 0,
+                totalSpent: 0,
+                remaining: 0,
+                items: [],
+              ))),
     ]);
     final now = DateTime(2026, 5, 5);
     final transaction = Transaction(
-      localId: 'tx-original', type: 'expense', amount: 5000,
-      occurredAt: now, accountId: 'cash', categoryId: 'food',
-      createdAt: now, lastModifiedAt: now,
+      localId: 'tx-original',
+      type: 'expense',
+      amount: 5000,
+      occurredAt: now,
+      accountId: 'cash',
+      categoryId: categoryId,
+      createdAt: now,
+      lastModifiedAt: now,
     );
     final router = GoRouter(initialLocation: '/', routes: [
-      GoRoute(path: '/lock', builder: (_, __) => const Scaffold(body: Text('locked screen'))),
+      GoRoute(
+          path: '/lock',
+          builder: (_, __) => const Scaffold(body: Text('locked screen'))),
       ShellRoute(
         builder: (_, __, child) => AppShell(child: child),
         routes: [
-          GoRoute(path: '/', builder: (context, state) => Scaffold(
-            body: Center(child: TextButton(
-              onPressed: () {
-                container.read(quickEntryFormProvider.notifier).loadTransaction(transaction);
-                context.push('/quick-entry');
-              },
-              child: const Text('home screen'),
-            )),
-          )),
-          GoRoute(path: '/quick-entry', builder: (_, __) => const QuickEntryScreen()),
-          GoRoute(path: '/tools', builder: (_, __) => const Scaffold(body: Text('tools screen'))),
-          GoRoute(path: '/timeline', builder: (_, __) => const Scaffold(body: Text('timeline screen'))),
-          GoRoute(path: '/settings', builder: (_, __) => const Scaffold(body: Text('settings screen'))),
-          GoRoute(path: '/accounts', builder: (_, __) => const Scaffold(body: Text('accounts screen'))),
+          GoRoute(
+              path: '/',
+              builder: (context, state) => Scaffold(
+                    body: Center(
+                        child: TextButton(
+                      onPressed: () {
+                        container
+                            .read(quickEntryFormProvider.notifier)
+                            .loadTransaction(transaction);
+                        context.push('/quick-entry');
+                      },
+                      child: const Text('home screen'),
+                    )),
+                  )),
+          GoRoute(
+              path: '/quick-entry',
+              builder: (_, __) => const QuickEntryScreen()),
+          GoRoute(
+              path: '/tools',
+              builder: (_, __) => const Scaffold(body: Text('tools screen'))),
+          GoRoute(
+              path: '/timeline',
+              builder: (_, __) =>
+                  const Scaffold(body: Text('timeline screen'))),
+          GoRoute(
+              path: '/settings',
+              builder: (_, __) =>
+                  const Scaffold(body: Text('settings screen'))),
+          GoRoute(
+              path: '/accounts',
+              builder: (_, __) =>
+                  const Scaffold(body: Text('accounts screen'))),
         ],
       ),
     ]);
@@ -438,8 +635,8 @@ class _Harness {
   }
 
   Future<void> enterAmount(WidgetTester tester, String amount) async {
-    final amountField = find.byWidgetPredicate((widget) =>
-        widget is TextField && widget.decoration?.hintText == '0');
+    final amountField = find.byWidgetPredicate(
+        (widget) => widget is TextField && widget.decoration?.hintText == '0');
     await tester.ensureVisible(amountField);
     await tester.enterText(amountField, amount);
     await tester.pump();
@@ -447,9 +644,19 @@ class _Harness {
   }
 }
 
+class _IdleOcrCaptureController extends OcrCaptureController {
+  @override
+  OcrDraftState build() => const OcrDraftState();
+}
+
 class _FakeRepository implements ITransactionRepository {
-  _FakeRepository({required this.failSave, this.pendingCreate});
+  _FakeRepository({
+    required this.failSave,
+    required this.receiptUnavailable,
+    this.pendingCreate,
+  });
   final bool failSave;
+  final bool receiptUnavailable;
   final Completer<void>? pendingCreate;
   final creates = <QuickEntryFormState>[];
   final updates = <QuickEntryFormState>[];
@@ -462,9 +669,13 @@ class _FakeRepository implements ITransactionRepository {
 
   @override
   Future<void> createFromQuickEntry(QuickEntryFormState form) async {
+    if (receiptUnavailable && form.ocrDraftId != null) {
+      throw OcrDraftUnavailableError();
+    }
     creates.add(form);
     if (pendingCreate != null) await pendingCreate!.future;
   }
+
   @override
   Future<void> softDeleteTransaction(String localId) async {}
   @override

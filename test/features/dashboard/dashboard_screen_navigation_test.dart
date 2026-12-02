@@ -26,26 +26,80 @@ import '../../test_support/sqlite_test_setup.dart';
 void main() {
   setUpAll(configureSqliteForTests);
 
-  testWidgets('the home amount is identified as the balance from recorded entries', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(360, 800));
+  testWidgets('the recorded balance stays visible as the dashboard scrolls',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 620));
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final router = _buildRouter();
     addTearDown(router.dispose);
-    await tester.pumpWidget(_DashboardTestApp(router: router));
+    await tester.pumpWidget(
+      _DashboardTestApp(router: router, totalBalance: -999999999999),
+    );
     await tester.pumpAndSettle();
-    expect(find.text('기록 기준 계좌 잔액'), findsOneWidget);
+
+    final label = find.text('기록 기준 계좌 잔액').hitTestable();
+    final balance = find.text('-₩999,999,999,999').hitTestable();
+    final weather = find.textContaining('월 소비 날씨').hitTestable();
+    expect(label, findsOneWidget);
+    expect(balance, findsOneWidget);
+    expect(weather, findsOneWidget);
+
+    final scroll = find.byType(CustomScrollView);
+    await tester.drag(scroll, const Offset(0, -420));
+    await tester.pumpAndSettle();
+    expect(weather, findsNothing);
+    final pinnedTop = tester.getTopLeft(label).dy;
+    expect(pinnedTop, lessThan(70));
+    expect(balance, findsOneWidget);
+
+    await tester.drag(scroll, const Offset(0, -250));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(label).dy, closeTo(pinnedTop, 1));
+    expect(balance, findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
 
-  testWidgets('manual preview does not advertise disabled notification capture', (tester) async {
+  testWidgets('a recent transaction opens the edit screen directly',
+      (tester) async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    final now = DateTime(2026, 1, 31, 23, 59);
+    final router = _buildRouter();
+    addTearDown(router.dispose);
+    try {
+      await _seedMonthlyDashboardData(db);
+      await tester.pumpWidget(_DashboardTestApp(
+          router: router, database: db, currentTime: () => now));
+      await tester.pumpAndSettle();
+      await tester.tap(find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is ListTile &&
+                widget.onTap != null &&
+                widget.title is Text &&
+                (widget.title as Text).data == '지출',
+          )
+          .first);
+      await tester.pumpAndSettle();
+      expect(find.text('Quick Entry Route'), findsOneWidget);
+    } finally {
+      await _closeDashboardDatabase(tester, db);
+    }
+  });
+
+  testWidgets('manual preview does not advertise disabled notification capture',
+      (tester) async {
     await tester.binding.setSurfaceSize(const Size(360, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final router = _buildRouter(manualPreview: true);
     addTearDown(router.dispose);
     await tester.pumpWidget(_DashboardTestApp(router: router));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('dashboard-open-notification-history')), findsNothing);
+    expect(find.byKey(const Key('dashboard-open-notification-history')),
+        findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
@@ -128,7 +182,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.byKey(const Key('dashboard-open-calendar')));
+    await tester
+        .ensureVisible(find.byKey(const Key('dashboard-open-calendar')));
     await tester.tap(find.byKey(const Key('dashboard-open-calendar')));
     await tester.pumpAndSettle();
 
@@ -181,15 +236,15 @@ void main() {
       pending.add(2);
       await tester.pumpAndSettle();
 
-      expect(find.text('확인 대기 중인 알림 2건'), findsOneWidget);
+      expect(find.text('확인 대기 2건'), findsOneWidget);
       expect(
-        find.bySemanticsLabel('알림 수신 이력. 확인 대기 중인 알림 2건.'),
+        find.bySemanticsLabel('알림 수신 이력. 확인 대기 2건.'),
         findsOneWidget,
       );
 
       pending.add(0);
       await tester.pumpAndSettle();
-      expect(find.text('확인 대기 중인 알림 0건'), findsOneWidget);
+      expect(find.text('확인 대기 0건'), findsOneWidget);
       await tester.ensureVisible(
         find.byKey(const Key('dashboard-open-notification-history')),
       );
@@ -221,6 +276,9 @@ void main() {
         currentTime: () => currentTime,
       ));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('소비 흐름'));
+      await tester.pumpAndSettle();
+      expect(find.text('1월 소비 날씨'), findsOneWidget);
       expect(find.textContaining('기록된 지출 1건 · ₩10,000'), findsOneWidget);
       expect(find.textContaining('예산 ₩100,000'), findsOneWidget);
 
@@ -229,6 +287,11 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
 
+      expect(find.text('2월 소비 날씨'), findsOneWidget);
+      if (find.textContaining('기록된 지출 1건 · ₩40,000').evaluate().isEmpty) {
+        await tester.tap(find.text('소비 흐름'));
+        await tester.pumpAndSettle();
+      }
       expect(find.textContaining('기록된 지출 1건 · ₩40,000'), findsOneWidget);
       expect(find.textContaining('예산 ₩200,000'), findsOneWidget);
     } finally {
@@ -252,12 +315,20 @@ void main() {
         currentTime: () => currentTime,
       ));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('소비 흐름'));
+      await tester.pumpAndSettle();
+      expect(find.text('1월 소비 날씨'), findsOneWidget);
       expect(find.textContaining('기록된 지출 1건 · ₩10,000'), findsOneWidget);
 
       currentTime = DateTime(2026, 2, 1);
       await tester.pump(const Duration(seconds: 11));
       await tester.pumpAndSettle();
 
+      expect(find.text('2월 소비 날씨'), findsOneWidget);
+      if (find.textContaining('기록된 지출 1건 · ₩40,000').evaluate().isEmpty) {
+        await tester.tap(find.text('소비 흐름'));
+        await tester.pumpAndSettle();
+      }
       expect(find.textContaining('기록된 지출 1건 · ₩40,000'), findsOneWidget);
       expect(find.textContaining('예산 ₩200,000'), findsOneWidget);
     } finally {
@@ -274,28 +345,32 @@ void main() {
     for (var monthOffset = 0; monthOffset < 3; monthOffset++) {
       final date = DateTime(now.year, now.month - monthOffset, 1);
       transactions.add(Transaction(
-        localId: 'rent-$monthOffset', type: 'expense', amount: 700000,
-        occurredAt: date, merchantName: '월세', accountId: 'bank',
-        createdAt: date, lastModifiedAt: date,
+        localId: 'rent-$monthOffset',
+        type: 'expense',
+        amount: 700000,
+        occurredAt: date,
+        merchantName: '월세',
+        accountId: 'bank',
+        createdAt: date,
+        lastModifiedAt: date,
       ));
     }
     final detected = detectRecurringSpendInsight(transactions, now: now);
     final snapshot = DetectedRecurringSpendSnapshot(
-      groups: detected.groups, excludedKeys: const {},
+      groups: detected.groups,
+      excludedKeys: const {},
       accountNames: const {'bank': '생활비 통장'},
     );
     final router = _buildRouter();
     addTearDown(router.dispose);
     try {
       await tester.pumpWidget(_DashboardTestApp(
-        router: router, snapshot: snapshot,
+        router: router,
+        snapshot: snapshot,
       ));
       await tester.pumpAndSettle();
 
-      final headers = tester.widgetList<SliverPersistentHeader>(
-        find.byType(SliverPersistentHeader),
-      );
-      expect(headers.any((header) => header.pinned), isTrue);
+      expect(find.text('${now.month}월 소비 날씨'), findsOneWidget);
       expect(find.text('거래에서 감지한 반복 지출'), findsOneWidget);
       expect(find.text('월세'), findsOneWidget);
       expect(find.textContaining('생활비 통장'), findsOneWidget);
@@ -369,10 +444,12 @@ Future<void> _seedMonthlyDashboardData(AppDatabase db) async {
 class _DashboardTestApp extends StatelessWidget {
   const _DashboardTestApp({
     required this.router,
-    this.snapshot = const DetectedRecurringSpendSnapshot(groups: [], excludedKeys: {}),
+    this.snapshot =
+        const DetectedRecurringSpendSnapshot(groups: [], excludedKeys: {}),
     this.pendingNotifications,
     this.database,
     this.currentTime,
+    this.totalBalance = 0,
   });
 
   final GoRouter router;
@@ -380,6 +457,7 @@ class _DashboardTestApp extends StatelessWidget {
   final Stream<int>? pendingNotifications;
   final AppDatabase? database;
   final DateTime Function()? currentTime;
+  final int totalBalance;
 
   @override
   Widget build(BuildContext context) {
@@ -394,27 +472,30 @@ class _DashboardTestApp extends StatelessWidget {
         detectedRecurringSpendProvider.overrideWith((ref) {
           final excluded = ref.watch(_testExcludedProvider);
           return AsyncData(DetectedRecurringSpendSnapshot(
-            groups: snapshot.groups.where((group) => !excluded.contains(group.groupKey)).toList(),
+            groups: snapshot.groups
+                .where((group) => !excluded.contains(group.groupKey))
+                .toList(),
             excludedKeys: excluded,
             accountNames: snapshot.accountNames,
           ));
         }),
-        recurringSpendOverrideStoreProvider.overrideWith((ref) => _TestRecurringStore(
-          exclude: (key) {
-            final state = ref.read(_testExcludedProvider.notifier);
-            state.state = {...state.state, key};
-          },
-          restore: (key) {
-            final state = ref.read(_testExcludedProvider.notifier);
-            state.state = {...state.state}..remove(key);
-          },
-        )),
+        recurringSpendOverrideStoreProvider
+            .overrideWith((ref) => _TestRecurringStore(
+                  exclude: (key) {
+                    final state = ref.read(_testExcludedProvider.notifier);
+                    state.state = {...state.state, key};
+                  },
+                  restore: (key) {
+                    final state = ref.read(_testExcludedProvider.notifier);
+                    state.state = {...state.state}..remove(key);
+                  },
+                )),
         if (database == null)
           dashboardSummaryProvider.overrideWith(
             (ref) => Stream.value(_fakeDashboardSummary()),
           ),
         totalActiveAccountBalanceProvider.overrideWith(
-          (ref) => const AsyncData(0),
+          (ref) => AsyncData(totalBalance),
         ),
         activeRecurringExpensesProvider.overrideWith(
           (ref) => Stream.value(const <RecurringExpense>[]),
@@ -476,10 +557,12 @@ class _TestRecurringStore implements RecurringSpendOverrideStore {
   final void Function(String) restore;
 
   @override
-  Future<void> markGroupNotRecurring(String groupKey) async => exclude(groupKey);
+  Future<void> markGroupNotRecurring(String groupKey) async =>
+      exclude(groupKey);
 
   @override
-  Future<void> unmarkGroupNotRecurring(String groupKey) async => restore(groupKey);
+  Future<void> unmarkGroupNotRecurring(String groupKey) async =>
+      restore(groupKey);
 
   @override
   Stream<Set<String>> watchNotRecurringGroupKeys() => Stream.value(const {});
@@ -519,7 +602,8 @@ GoRouter _buildRouter({bool manualPreview = false}) {
       ),
       GoRoute(
         path: '/quick-entry',
-        builder: (context, state) => const SizedBox.shrink(),
+        builder: (context, state) =>
+            const Scaffold(body: Text('Quick Entry Route')),
       ),
     ],
   );

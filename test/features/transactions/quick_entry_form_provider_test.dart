@@ -5,7 +5,9 @@ import 'package:smart_wallet_app/features/transactions/application/quick_entry_f
 
 void main() {
   group('QuickEntryFormState', () {
-    test('transfer submission requires distinct source and destination accounts', () {
+    test(
+        'transfer submission requires distinct source and destination accounts',
+        () {
       const state = QuickEntryFormState(
         type: TransactionEntryType.transfer,
         amount: '12500',
@@ -21,7 +23,8 @@ void main() {
   });
 
   group('QuickEntryFormController', () {
-    test('changing income or expense clears a category from the previous type', () {
+    test('changing income or expense clears a category from the previous type',
+        () {
       final container = ProviderContainer();
       addTearDown(container.dispose);
       final controller = container.read(quickEntryFormProvider.notifier);
@@ -33,7 +36,9 @@ void main() {
       expect(state.notificationHistoryId, 12);
     });
 
-    test('switching to transfer carries the selected account and clears category', () {
+    test(
+        'switching to transfer carries the selected account and clears category',
+        () {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
@@ -56,7 +61,8 @@ void main() {
       expect(state.needsTransferDestination, isTrue);
     });
 
-    test('loadTransaction maps an existing transfer into editable form state', () {
+    test('loadTransaction maps an existing transfer into editable form state',
+        () {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
@@ -81,6 +87,10 @@ void main() {
       );
 
       controller.loadTransaction(transaction);
+      expect(container.read(quickEntryFormProvider).type,
+          TransactionEntryType.transfer);
+      controller
+          .loadTransaction(transaction.copyWith(type: 'transfer_reserved'));
 
       final state = container.read(quickEntryFormProvider);
 

@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../../app/theme/app_colors.dart';
 import '../../../app/theme/app_radius.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../shared/widgets/glass_card.dart';
 import '../../../shared/widgets/app_scaffold.dart';
+import '../../../shared/widgets/transaction_amount_field.dart';
+import '../../ocr/application/ocr_capture_provider.dart';
+import '../../ocr/data/ocr_draft_repository.dart';
 import '../application/quick_entry_category_actions_provider.dart';
 import '../application/quick_entry_exit_coordinator.dart';
 import '../application/quick_entry_form_provider.dart';
@@ -76,10 +78,12 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
     final form = ref.watch(quickEntryFormProvider);
     final isSubmitting = ref.watch(quickEntrySubmitStateProvider);
     final isEditing = form.editingId != null;
+    final isTransfer = form.type == TransactionEntryType.transfer;
     final occurredAt = form.occurredAt ?? DateTime.now();
     final accountsAsync = ref.watch(quickEntryAccountsProvider);
+    final categoryType = _categoryTypeFor(form.type);
     final categoriesAsync = ref.watch(
-      quickEntryCategoriesProvider(_categoryTypeFor(form.type)),
+      quickEntryCategoriesProvider(categoryType),
     );
 
     if (_isRestoring) {
@@ -100,37 +104,48 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
     }
 
     accountsAsync.whenData((accounts) {
-      if (accounts.isEmpty) {
+      if (_allowDirectPop || isSubmitting || accounts.isEmpty) {
         return;
       }
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _allowDirectPop) return;
+        final current = ref.read(quickEntryFormProvider);
         final notifier = ref.read(quickEntryFormProvider.notifier);
 
-        if (form.type == TransactionEntryType.transfer) {
-          if (form.fromAccountId == null) {
+        if (current.type == TransactionEntryType.transfer) {
+          if (current.fromAccountId == null) {
             notifier.setFromAccount(accounts.first.id);
           }
-          if (accounts.length > 1 && form.toAccountId == null) {
+          if (accounts.length > 1 && current.toAccountId == null) {
             notifier.setToAccount(accounts[1].id);
           }
           return;
         }
 
-        if (form.accountId == null) {
+        if (current.accountId == null) {
           notifier.setAccount(accounts.first.id);
         }
       });
     });
 
     categoriesAsync.whenData((categories) {
-      if (form.type != TransactionEntryType.transfer &&
+      if (!_allowDirectPop &&
+          !isSubmitting &&
+          !isEditing &&
+          form.type != TransactionEntryType.transfer &&
           form.categoryId == null &&
           categories.isNotEmpty) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          ref
-              .read(quickEntryFormProvider.notifier)
-              .setCategory(categories.first.id);
+          if (!mounted || _allowDirectPop) return;
+          final current = ref.read(quickEntryFormProvider);
+          if (current.editingId == null &&
+              current.categoryId == null &&
+              _categoryTypeFor(current.type) == categoryType) {
+            ref
+                .read(quickEntryFormProvider.notifier)
+                .setCategory(categories.first.id);
+          }
         });
       }
     });
@@ -149,270 +164,192 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
         _selectedCategoryName(categoryOptions, form.categoryId);
     final validationMessages = _validationMessages(form);
 
+    final fields = <Widget>[
+      if (isEditing) ...[
+        _EditingBanner(
+          isSubmitting: isSubmitting,
+          onReset: () => _exitCoordinator.confirmExit(),
+        ),
+        const SizedBox(height: AppSpacing.md),
+      ],
+      _AmountPanel(
+        autofocus: !isEditing && form.amount.isEmpty,
+        controller: _amountController.value,
+        memoController: _memoController.value,
+        isSubmitting: isSubmitting,
+        amountFocusNode: _amountFocusNode,
+        memoFocusNode: _memoFocusNode,
+        form: form,
+        onAmountChanged: ref.read(quickEntryFormProvider.notifier).setAmount,
+        onMemoChanged: ref.read(quickEntryFormProvider.notifier).setMemo,
+      ),
+      const SizedBox(height: AppSpacing.sm),
+      SegmentedButton<TransactionEntryType>(
+        segments: const [
+          ButtonSegment(
+            value: TransactionEntryType.expense,
+            label: Text('지출'),
+          ),
+          ButtonSegment(
+            value: TransactionEntryType.income,
+            label: Text('수입'),
+          ),
+          ButtonSegment(
+            value: TransactionEntryType.transfer,
+            label: Text('이체'),
+          ),
+        ],
+        selected: {form.type},
+        onSelectionChanged: (selection) {
+          ref.read(quickEntryFormProvider.notifier).setType(selection.first);
+        },
+      ),
+      const SizedBox(height: AppSpacing.sm),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: () => _pickOccurredAt(context, ref, occurredAt),
+          icon: const Icon(Icons.schedule_outlined),
+          label: Text(_formatOccurredAt(occurredAt)),
+        ),
+      ),
+      if (accountsAsync.hasError)
+        const _InlineErrorText(message: '계좌를 불러오지 못했어요.'),
+      if (!isTransfer && categoriesAsync.hasError)
+        const _InlineErrorText(message: '카테고리를 불러오지 못했어요.'),
+      if (validationMessages.isNotEmpty) ...[
+        const SizedBox(height: AppSpacing.md),
+        _ValidationCard(messages: validationMessages),
+      ],
+      const SizedBox(height: AppSpacing.md),
+    ];
+    final actions = Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _ChoiceButton(
+                  label: isTransfer ? '보내는 계좌' : '계좌',
+                  value: accountsAsync.hasValue &&
+                          accountOptions.length < (isTransfer ? 2 : 1)
+                      ? '추가'
+                      : isTransfer
+                          ? selectedSourceName
+                          : selectedAccountName,
+                  onPressed: !accountsAsync.hasValue
+                      ? null
+                      : () {
+                          if (accountOptions.length < (isTransfer ? 2 : 1)) {
+                            context.push('/accounts');
+                          } else if (isTransfer) {
+                            _openTransferAccountPicker(context, ref,
+                                accountOptions, form.fromAccountId,
+                                isSource: true);
+                          } else {
+                            _openSingleAccountPicker(
+                                context, ref, accountOptions, form.accountId);
+                          }
+                        },
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: _ChoiceButton(
+                  label: isTransfer ? '받는 계좌' : '카테고리',
+                  value: isTransfer
+                      ? selectedDestinationName
+                      : categoriesAsync.hasValue && categoryOptions.isEmpty
+                          ? '추가'
+                          : selectedCategoryName ?? (isEditing ? '미분류' : null),
+                  onPressed: isTransfer
+                      ? !accountsAsync.hasValue
+                          ? null
+                          : () {
+                              if (accountOptions.length < 2) {
+                                context.push('/accounts');
+                              } else {
+                                _openTransferAccountPicker(context, ref,
+                                    accountOptions, form.toAccountId,
+                                    isSource: false);
+                              }
+                            }
+                      : !categoriesAsync.hasValue
+                          ? null
+                          : () {
+                              if (categoryOptions.isEmpty) {
+                                _createCategoryFromEmptyState(
+                                    context, ref, form);
+                              } else {
+                                _openCategoryPicker(
+                                    context, ref, categoryOptions, form);
+                              }
+                            },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: form.canSubmit &&
+                      accountOptions.length >= (isTransfer ? 2 : 1) &&
+                      !isSubmitting
+                  ? _submit
+                  : null,
+              icon: isSubmitting
+                  ? SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    )
+                  : Icon(isEditing ? Icons.check_rounded : Icons.save_outlined),
+              label: Text(isSubmitting
+                  ? '저장 중…'
+                  : isEditing
+                      ? '거래 수정하기'
+                      : '거래 저장하기'),
+            ),
+          ),
+        ],
+      ),
+    );
     final screen = AppScaffold(
       title: _heroTitleFor(form.type, isEditing),
       hideGlobalQuickPanel: true,
-      bottomSheet: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-        child: GlassCard(
-          padding: const EdgeInsets.all(6),
-          child: SizedBox(
-            height: 56,
-            child: Semantics(
-              button: true,
-              enabled: form.canSubmit && !isSubmitting,
-              label: isEditing ? 'Save edited transaction' : 'Create transaction',
-              hint: form.canSubmit
-                  ? 'Double tap to submit this transaction'
-                  : 'Complete the required fields before submitting',
-              child: FilledButton(
-              onPressed: form.canSubmit && !isSubmitting
-                  ? () {
-                      _submit();
-                    }
-                  : null,
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          // ponytail: Reserve room for a field after the two action rows.
+          // In a short viewport, let all controls share the same scroll.
+          final twoLineLabel = MediaQuery.textScalerOf(context).scale(24);
+          final pinActions = constraints.maxHeight >=
+              kMinInteractiveDimension * 3 + twoLineLabel * 2;
+          return Column(
+            children: [
+              Expanded(
+                child: ListView(
+                  keyboardDismissBehavior: pinActions
+                      ? ScrollViewKeyboardDismissBehavior.onDrag
+                      : ScrollViewKeyboardDismissBehavior.manual,
+                  children: [...fields, if (!pinActions) actions],
+                ),
               ),
-              child: isSubmitting
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          isEditing ? Icons.check_rounded : Icons.save_rounded,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          isEditing ? '거래 수정하기' : '거래 저장하기',
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-              ),
-            ),
-          ),
-        ),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: 105),
-        children: [
-          if (isEditing) ...[
-            _EditingBanner(
-              isSubmitting: isSubmitting,
-              onReset: () => _exitCoordinator.confirmExit(),
-            ),
-            const SizedBox(height: AppSpacing.md),
-          ],
-          const _CompactSectionHeader(title: '기록 방식'),
-          const SizedBox(height: AppSpacing.sm),
-          SegmentedButton<TransactionEntryType>(
-            segments: const [
-              ButtonSegment(
-                value: TransactionEntryType.expense,
-                label: Text('지출'),
-              ),
-              ButtonSegment(
-                value: TransactionEntryType.income,
-                label: Text('수입'),
-              ),
-              ButtonSegment(
-                value: TransactionEntryType.transfer,
-                label: Text('이체'),
-              ),
+              if (pinActions) actions,
             ],
-            selected: {form.type},
-            onSelectionChanged: (selection) {
-              ref
-                  .read(quickEntryFormProvider.notifier)
-                  .setType(selection.first);
-            },
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          _AmountPanel(
-            controller: _amountController.value,
-            memoController: _memoController.value,
-            isSubmitting: isSubmitting,
-            amountFocusNode: _amountFocusNode,
-            memoFocusNode: _memoFocusNode,
-            form: form,
-            occurredAt: occurredAt,
-            selectedAccountName: selectedAccountName,
-            selectedSourceName: selectedSourceName,
-            selectedDestinationName: selectedDestinationName,
-            selectedCategoryName: selectedCategoryName,
-            onAmountChanged:
-                ref.read(quickEntryFormProvider.notifier).setAmount,
-            onMemoChanged: ref.read(quickEntryFormProvider.notifier).setMemo,
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          const _CompactSectionHeader(title: '기록을 마무리할 정보'),
-          const SizedBox(height: AppSpacing.sm),
-          GlassCard(
-            child: Padding(
-              padding: const EdgeInsets.all(AppSpacing.md),
-              child: Column(
-                children: [
-                  _PickerField(
-                    label: '날짜와 시간',
-                    value: _formatOccurredAt(occurredAt),
-                    icon: Icons.schedule_outlined,
-                    onTap: isSubmitting
-                        ? null
-                        : () => _pickOccurredAt(context, ref, occurredAt),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  if (form.type == TransactionEntryType.transfer) ...[
-                    if (accountsAsync.asData != null &&
-                        accountOptions.length < 2)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.md),
-                        child: _InlineWarningCard(
-                          icon: Icons.account_balance_outlined,
-                          title: '계좌가 두 개 이상 필요해요',
-                          message: '이체는 보내는 계좌와 받는 계좌가 모두 있어야 기록할 수 있어요.',
-                          actionLabel: '계좌 관리',
-                          onPressed: () => context.push('/accounts'),
-                        ),
-                      ),
-                    accountsAsync.when(
-                      data: (accounts) => Column(
-                        children: [
-                          _PickerField(
-                            label: '보내는 계좌',
-                            value: selectedSourceName ?? '계좌를 선택해 주세요',
-                            icon: Icons.call_made_rounded,
-                            onTap: () => _openTransferAccountPicker(
-                              context,
-                              ref,
-                              accounts,
-                              form.fromAccountId,
-                              isSource: true,
-                            ),
-                          ),
-                          const SizedBox(height: AppSpacing.md),
-                          _PickerField(
-                            label: '받는 계좌',
-                            value: selectedDestinationName ?? '계좌를 선택해 주세요',
-                            icon: Icons.call_received_rounded,
-                            onTap: () => _openTransferAccountPicker(
-                              context,
-                              ref,
-                              accounts,
-                              form.toAccountId,
-                              isSource: false,
-                            ),
-                          ),
-                        ],
-                      ),
-                      loading: () => const LinearProgressIndicator(),
-                      error: (error, stackTrace) =>
-                          _InlineErrorText(message: '계좌를 불러오지 못했어요. $error'),
-                    ),
-                  ] else ...[
-                    if (accountsAsync.asData != null && accountOptions.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.md),
-                        child: _InlineWarningCard(
-                          icon: Icons.account_balance_wallet_outlined,
-                          title: '계좌가 없어요',
-                          message: '계좌를 먼저 추가해야 거래를 기록할 수 있어요.',
-                          actionLabel: '계좌 관리',
-                          onPressed: () => context.push('/accounts'),
-                        ),
-                      ),
-                    accountsAsync.when(
-                      data: (accounts) {
-                        if (accounts.isEmpty) {
-                          return const SizedBox.shrink();
-                        }
-
-                        return _PickerField(
-                          label: '기록할 계좌',
-                          value: selectedAccountName ?? '계좌를 선택해 주세요',
-                          icon: Icons.account_balance_wallet_outlined,
-                          onTap: () => _openSingleAccountPicker(
-                            context,
-                            ref,
-                            accounts,
-                            form.accountId,
-                          ),
-                        );
-                      },
-                      loading: () => const LinearProgressIndicator(),
-                      error: (error, stackTrace) =>
-                          _InlineErrorText(message: '계좌를 불러오지 못했어요. $error'),
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    if (categoriesAsync.asData != null &&
-                        categoryOptions.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: AppSpacing.md),
-                        child: _InlineWarningCard(
-                          icon: Icons.category_outlined,
-                          title: '카테고리가 없어요',
-                          message: '${form.type == TransactionEntryType.income ? '수입' : '지출'} 카테고리를 먼저 추가해 주세요.',
-                          actionLabel: '카테고리 추가',
-                          onPressed: () => _createCategoryFromEmptyState(
-                            context,
-                            ref,
-                            form,
-                          ),
-                        ),
-                      ),
-                    categoriesAsync.when(
-                      data: (categories) {
-                        if (categories.isEmpty) {
-                          return const SizedBox.shrink();
-                        }
-
-                        return _PickerField(
-                          label: '카테고리',
-                          value: selectedCategoryName ?? '카테고리를 선택해 주세요',
-                          icon: Icons.category_outlined,
-                          helper:
-                              '길게 누르면 이름을 고치거나 지울 수 있고, 아래 목록에서 바로 새 카테고리도 만들 수 있어요.',
-                          onTap: () => _openCategoryPicker(
-                            context,
-                            ref,
-                            categories,
-                            form,
-                          ),
-                        );
-                      },
-                      loading: () => const LinearProgressIndicator(),
-                      error: (error, stackTrace) =>
-                          _InlineErrorText(message: '카테고리를 불러오지 못했어요. $error'),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-
-          if (validationMessages.isNotEmpty) ...[
-            const SizedBox(height: AppSpacing.md),
-            _ValidationCard(messages: validationMessages),
-          ],
-
-        ],
+          );
+        },
       ),
     );
     return PopScope<void>(
       canPop: _allowDirectPop,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop && !_allowDirectPop && !isSubmitting) _requestExitAndLeave();
+        if (!didPop && !_allowDirectPop && !isSubmitting) {
+          _requestExitAndLeave();
+        }
       },
       child: AbsorbPointer(absorbing: isSubmitting, child: screen),
     );
@@ -432,15 +369,18 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
         content: const Text('저장하지 않으면 이번에 수정한 내용이 사라져요.'),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(_EditExitChoice.keepEditing),
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(_EditExitChoice.keepEditing),
             child: const Text('계속 수정'),
           ),
           TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(_EditExitChoice.discard),
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(_EditExitChoice.discard),
             child: const Text('저장 안 함'),
           ),
           FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(_EditExitChoice.save),
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(_EditExitChoice.save),
             child: const Text('저장'),
           ),
         ],
@@ -468,8 +408,8 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
     if (await _exitCoordinator.confirmExit() && mounted) _leaveScreen();
   }
 
-  void _leaveScreen() {
-    if (!mounted) return;
+  void _leaveScreen({bool saved = false}) {
+    if (!mounted || _allowDirectPop) return;
     if (ref.read(quickEntryFormProvider).editingId == null) {
       ref.read(quickEntryFormProvider.notifier).abandonFailedSaveRestoration();
     }
@@ -477,7 +417,7 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (context.canPop()) {
-        context.pop();
+        context.pop(saved);
       } else {
         context.go('/timeline');
       }
@@ -486,11 +426,6 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
 
   List<String> _validationMessages(QuickEntryFormState form) {
     return <String>[
-      if (form.amount.trim().isEmpty) '금액을 먼저 적어 주세요.',
-      if (form.type != TransactionEntryType.transfer && form.needsAccount)
-        '어느 계좌의 흐름인지 선택해 주세요.',
-      if (form.needsTransferSource) '보내는 계좌를 골라 주세요.',
-      if (form.needsTransferDestination) '받는 계좌를 골라 주세요.',
       if (form.hasTransferAccountConflict) '보내는 계좌와 받는 계좌는 서로 달라야 해요.',
     ];
   }
@@ -527,6 +462,9 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
               for (final category in categories)
                 ListTile(
                   title: Text(category.name),
+                  subtitle: category.id == form.categoryId
+                      ? const Text('길게 눌러 카테고리 관리')
+                      : null,
                   selected: category.id == form.categoryId,
                   onTap: () => navigator.pop(category.id),
                   onLongPress: () => navigator.pop('__manage__${category.id}'),
@@ -927,7 +865,7 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
   Future<void> _submit() async {
     final form = ref.read(quickEntryFormProvider);
     if (!form.canSubmit) return;
-    if (await _persist(form) && mounted) _leaveScreen();
+    if (await _persist(form) && mounted) _leaveScreen(saved: true);
   }
 
   Future<bool> _persist(QuickEntryFormState form) async {
@@ -936,6 +874,9 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
     if (submission.state) return false;
     final formController = ref.read(quickEntryFormProvider.notifier);
     final repository = ref.read(transactionRepositoryProvider);
+    final receiptId = form.ocrDraftId;
+    final receipt =
+        receiptId == null ? null : ref.read(ocrCaptureProvider.notifier);
     final releaseForm = formController.retainDuringSave();
     FocusScope.of(context).unfocus();
     submission.state = true;
@@ -944,6 +885,7 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
         await repository.updateFromQuickEntry(form);
       } else {
         await repository.createFromQuickEntry(form);
+        if (receiptId != null) receipt?.clearRecordedDraft(receiptId);
       }
       developer.log('quick_entry_submit_success', name: 'quick_entry');
       final cleared = formController.clearIfCurrent(form);
@@ -951,8 +893,39 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
           ? '${_labelForType(form.type)} 거래를 수정했어요.'
           : '${_labelForType(form.type)} 거래를 저장했어요.';
 
-      notice.state = QuickEntrySaveNotice(message: message, closeEditor: !mounted && cleared);
+      notice.state = QuickEntrySaveNotice(
+          message: message, closeEditor: !mounted && cleared);
       return cleared;
+    } on OcrDraftUnavailableError {
+      formController.retainAfterFailedSave();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) {
+        notice.state = const QuickEntrySaveNotice(
+          message: '영수증 초안을 찾을 수 없어요.',
+          closeEditor: false,
+        );
+        return false;
+      }
+      final keepEditing = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('영수증 초안을 찾을 수 없어요'),
+          content: const Text('이미 기록했는지 내역에서 확인해 주세요.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('닫기'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('직접 입력으로 계속'),
+            ),
+          ],
+        ),
+      );
+      if (mounted && keepEditing == true) {
+        formController.detachReceiptIfCurrent(form);
+      }
+      return false;
     } catch (error, stackTrace) {
       formController.retainAfterFailedSave();
       developer.log(
@@ -961,7 +934,8 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
         error: error,
         stackTrace: stackTrace,
       );
-      final message = form.editingId != null ? '거래를 수정하지 못했어요.' : '거래를 저장하지 못했어요.';
+      final message =
+          form.editingId != null ? '거래를 수정하지 못했어요.' : '거래를 저장하지 못했어요.';
       notice.state = QuickEntrySaveNotice(message: message, closeEditor: false);
       return false;
     } finally {
@@ -1016,6 +990,10 @@ class _QuickEntryScreenState extends ConsumerState<QuickEntryScreen>
     final day = value.day.toString().padLeft(2, '0');
     final hour = value.hour.toString().padLeft(2, '0');
     final minute = value.minute.toString().padLeft(2, '0');
+    final now = DateTime.now();
+    if (DateUtils.isSameDay(now, value)) return '오늘 $hour:$minute';
+    if (now.year == value.year)
+      return '${value.month}월 ${value.day}일 $hour:$minute';
     return '$year-$month-$day $hour:$minute';
   }
 }
@@ -1043,7 +1021,7 @@ class _EditingBanner extends StatelessWidget {
           const SizedBox(width: AppSpacing.sm),
           const Expanded(
             child: Text(
-              '기존 거래를 다듬는 중이에요. 저장하면 바로 현재 기록으로 반영됩니다.',
+              '거래 수정 중',
             ),
           ),
           TextButton(
@@ -1056,33 +1034,13 @@ class _EditingBanner extends StatelessWidget {
   }
 }
 
-class _CompactSectionHeader extends StatelessWidget {
-  const _CompactSectionHeader({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      title,
-      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-            fontWeight: FontWeight.w800,
-          ),
-    );
-  }
-}
-
 class _AmountPanel extends StatelessWidget {
   const _AmountPanel({
     required this.controller,
     required this.memoController,
+    required this.autofocus,
     required this.isSubmitting,
     required this.form,
-    required this.occurredAt,
-    required this.selectedAccountName,
-    required this.selectedSourceName,
-    required this.selectedDestinationName,
-    required this.selectedCategoryName,
     required this.onAmountChanged,
     required this.onMemoChanged,
     this.amountFocusNode,
@@ -1091,266 +1049,92 @@ class _AmountPanel extends StatelessWidget {
 
   final TextEditingController controller;
   final TextEditingController memoController;
+  final bool autofocus;
   final bool isSubmitting;
   final FocusNode? amountFocusNode;
   final FocusNode? memoFocusNode;
   final QuickEntryFormState form;
-  final DateTime occurredAt;
-  final String? selectedAccountName;
-  final String? selectedSourceName;
-  final String? selectedDestinationName;
-  final String? selectedCategoryName;
   final ValueChanged<String> onAmountChanged;
   final ValueChanged<String> onMemoChanged;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final invalidAmount = controller.text.isNotEmpty && !form.hasPositiveAmount;
 
     return GlassCard(
-      borderRadius: BorderRadius.circular(28),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppSpacing.md,
-          AppSpacing.md,
-          AppSpacing.md,
-          AppSpacing.lg,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Text(
-              '금액',
-              style: theme.textTheme.labelMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
-              ),
+      padding: const EdgeInsets.all(AppSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TransactionAmountField(
+            controller: controller,
+            autofocus: autofocus,
+            readOnly: isSubmitting,
+            focusNode: amountFocusNode,
+            onChanged: onAmountChanged,
+            onSubmitted: (_) => memoFocusNode?.requestFocus(),
+            errorText: invalidAmount ? '금액은 1원 이상이어야 해요.' : null,
+            maxLength: 12,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          TextField(
+            controller: memoController,
+            readOnly: isSubmitting,
+            focusNode: memoFocusNode,
+            onChanged: onMemoChanged,
+            maxLines: 2,
+            minLines: 1,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(
+              labelText: '메모',
             ),
-            const SizedBox(height: 6),
-            TextField(
-              controller: controller,
-              readOnly: isSubmitting,
-              focusNode: amountFocusNode,
-              onChanged: onAmountChanged,
-              textInputAction: TextInputAction.next,
-              onSubmitted: (_) => memoFocusNode?.requestFocus(),
-              textAlign: TextAlign.center,
-              style: theme.textTheme.headlineLarge?.copyWith(
-                fontSize: 46,
-                fontWeight: FontWeight.w800,
-                color: theme.colorScheme.onSurface,
-                letterSpacing: -1.2,
-              ),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                fillColor: Colors.transparent,
-                hintText: '0',
-                hintStyle: theme.textTheme.headlineLarge?.copyWith(
-                  fontSize: 46,
-                  fontWeight: FontWeight.w800,
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.28),
-                  letterSpacing: -1.2,
-                ),
-                prefixText: '₩ ',
-                prefixStyle: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w600,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              keyboardType: TextInputType.number,
-              maxLength: 12,
-              buildCounter: (_, {required currentLength, required isFocused, maxLength}) => null,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            ),
-            Container(
-              height: 2,
-              margin: const EdgeInsets.symmetric(horizontal: 32),
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.transparent,
-                    AppColors.primary,
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            TextField(
-              controller: memoController,
-              readOnly: isSubmitting,
-              focusNode: memoFocusNode,
-              onChanged: onMemoChanged,
-              maxLines: 2,
-              minLines: 1,
-              textInputAction: TextInputAction.done,
-              decoration: const InputDecoration(
-                labelText: '메모',
-                hintText: '예: 점심, 병원, 급여, 카드값 정리',
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.sm,
-                children: _summaryChips(
-                  occurredAt: occurredAt,
-                  selectedAccountName: selectedAccountName,
-                  selectedSourceName: selectedSourceName,
-                  selectedDestinationName: selectedDestinationName,
-                  selectedCategoryName: selectedCategoryName,
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
-
-  List<Widget> _summaryChips({
-    required DateTime occurredAt,
-    required String? selectedAccountName,
-    required String? selectedSourceName,
-    required String? selectedDestinationName,
-    required String? selectedCategoryName,
-  }) {
-    final chips = <Widget>[
-      _SoftChip(
-        icon: Icons.schedule_outlined,
-        label:
-            '${occurredAt.month.toString().padLeft(2, '0')}.${occurredAt.day.toString().padLeft(2, '0')} ${occurredAt.hour.toString().padLeft(2, '0')}:${occurredAt.minute.toString().padLeft(2, '0')}',
-      ),
-    ];
-
-    if (form.type == TransactionEntryType.transfer) {
-      if (selectedSourceName != null) {
-        chips.add(
-          _SoftChip(
-            icon: Icons.call_made_rounded,
-            label: selectedSourceName,
-          ),
-        );
-      }
-      if (selectedDestinationName != null) {
-        chips.add(
-          _SoftChip(
-            icon: Icons.call_received_rounded,
-            label: selectedDestinationName,
-          ),
-        );
-      }
-      return chips;
-    }
-
-    if (selectedAccountName != null) {
-      chips.add(
-        _SoftChip(
-          icon: Icons.account_balance_wallet_outlined,
-          label: selectedAccountName,
-        ),
-      );
-    }
-    if (selectedCategoryName != null) {
-      chips.add(
-        _SoftChip(
-          icon: Icons.category_outlined,
-          label: selectedCategoryName,
-        ),
-      );
-    }
-    return chips;
-  }
 }
 
-class _PickerField extends StatelessWidget {
-  const _PickerField({
+class _ChoiceButton extends StatelessWidget {
+  const _ChoiceButton({
     required this.label,
     required this.value,
-    required this.icon,
-    required this.onTap,
-    this.helper,
+    required this.onPressed,
   });
 
   final String label;
-  final String value;
-  final IconData icon;
-  final VoidCallback? onTap;
-  final String? helper;
+  final String? value;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
-    return Semantics(
-      button: onTap != null,
-      label: '$label. $value',
-      hint: helper ?? 'Double tap to change this selection',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        onTap: onTap,
-        child: InputDecorator(
-          decoration: InputDecoration(
-            labelText: label,
-            prefixIcon: Icon(icon),
-            suffixIcon: const Icon(Icons.expand_more),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(value),
-              if (helper != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  helper!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SoftChip extends StatelessWidget {
-  const _SoftChip({
-    required this.icon,
-    required this.label,
-  });
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: AppColors.softHighlight.withValues(alpha: 0.42),
-        borderRadius: BorderRadius.circular(999),
+    return OutlinedButton(
+      onPressed: onPressed == null
+          ? null
+          : () {
+              FocusScope.of(context).unfocus();
+              onPressed!();
+            },
+      style: OutlinedButton.styleFrom(
+        backgroundColor: theme.colorScheme.surface.withValues(alpha: 0.38),
+        minimumSize: const Size(0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       ),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 16, color: Theme.of(context).colorScheme.primary),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: theme.textTheme.labelMedium),
+                Text(value ?? '선택',
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
+              ],
+            ),
           ),
+          const Icon(Icons.expand_more, size: 18),
         ],
       ),
     );
@@ -1372,21 +1156,21 @@ class _ValidationCard extends StatelessWidget {
         vertical: AppSpacing.sm,
       ),
       decoration: BoxDecoration(
-        color: AppColors.expense.withValues(alpha: 0.08),
+        color: theme.colorScheme.error.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(AppRadius.md),
         border: Border.all(
-          color: AppColors.expense.withValues(alpha: 0.18),
+          color: theme.colorScheme.error.withValues(alpha: 0.18),
         ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 2),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
             child: Icon(
               Icons.info_outline_rounded,
               size: 16,
-              color: AppColors.expense,
+              color: theme.colorScheme.error,
             ),
           ),
           const SizedBox(width: 8),
@@ -1394,7 +1178,7 @@ class _ValidationCard extends StatelessWidget {
             child: Text(
               messages.join(' '),
               style: theme.textTheme.bodySmall?.copyWith(
-                color: AppColors.expense,
+                color: theme.colorScheme.error,
               ),
             ),
           ),
@@ -1411,66 +1195,11 @@ class _InlineErrorText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Text(
       message,
-      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-            color: AppColors.expense,
-          ),
-    );
-  }
-}
-
-class _InlineWarningCard extends StatelessWidget {
-  const _InlineWarningCard({
-    required this.icon,
-    required this.title,
-    required this.message,
-    required this.actionLabel,
-    required this.onPressed,
-  });
-
-  final IconData icon;
-  final String title;
-  final String message;
-  final String actionLabel;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(message),
-          const SizedBox(height: AppSpacing.md),
-          Align(
-            alignment: Alignment.centerRight,
-            child: OutlinedButton(
-              onPressed: onPressed,
-              child: Text(actionLabel),
-            ),
-          ),
-        ],
+      style: theme.textTheme.bodySmall?.copyWith(
+        color: theme.colorScheme.error,
       ),
     );
   }

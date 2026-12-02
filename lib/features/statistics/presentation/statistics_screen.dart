@@ -8,7 +8,6 @@ import '../../../app/theme/app_radius.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../shared/widgets/app_scaffold.dart';
 import '../../../shared/widgets/app_section.dart';
-import '../application/statistics_interpretation.dart';
 import '../application/statistics_provider.dart';
 
 String statisticsControlsSemanticLabel({
@@ -16,35 +15,38 @@ String statisticsControlsSemanticLabel({
   required StatisticsTypeFilter filter,
   required DateTime currentMonth,
 }) {
-  return 'Statistics controls. Range: ${_statisticsRangeSemanticLabel(range)}. Reference month: ${currentMonth.year}.${currentMonth.month.toString().padLeft(2, '0')}. Filter: ${_statisticsFilterSemanticLabel(filter)}.';
+  final month = range == StatisticsRange.all
+      ? ''
+      : ' ${currentMonth.year}년 ${currentMonth.month}월 기준.';
+  return '통계 조건. ${_statisticsRangeSemanticLabel(range)}.$month ${_statisticsFilterSemanticLabel(filter)}.';
 }
 
 String statisticsMetricSemanticLabel({
   required String title,
   required String value,
 }) {
-  return 'Statistics metric. $title: $value.';
+  return '$title $value';
 }
 
 String _statisticsRangeSemanticLabel(StatisticsRange range) {
   switch (range) {
     case StatisticsRange.month:
-      return 'this month';
+      return '한 달';
     case StatisticsRange.quarter:
-      return 'recent three months';
+      return '최근 3개월';
     case StatisticsRange.all:
-      return 'all time';
+      return '전체 기간';
   }
 }
 
 String _statisticsFilterSemanticLabel(StatisticsTypeFilter filter) {
   switch (filter) {
     case StatisticsTypeFilter.all:
-      return 'all transactions';
+      return '전체 거래';
     case StatisticsTypeFilter.income:
-      return 'income only';
+      return '수입만 보기';
     case StatisticsTypeFilter.expense:
-      return 'expense only';
+      return '지출만 보기';
   }
 }
 
@@ -69,7 +71,8 @@ class StatisticsScreen extends ConsumerWidget {
             filter: filter,
             currentMonth: currentMonth,
             onRangeChanged: (selection) {
-              ref.read(statisticsRangeProvider.notifier).state = selection.first;
+              ref.read(statisticsRangeProvider.notifier).state =
+                  selection.first;
             },
             onFilterChanged: (selection) {
               ref.read(statisticsTypeFilterProvider.notifier).state =
@@ -89,8 +92,8 @@ class StatisticsScreen extends ConsumerWidget {
             data: (snapshot) => Column(
               children: [
                 AppSection(
-                  title: _insightSectionTitle(filter),
-                  child: _InsightPanel(snapshot: snapshot, filter: filter),
+                  title: '요약',
+                  child: _OverviewPanel(snapshot: snapshot, filter: filter),
                 ),
                 const SizedBox(height: AppSpacing.lg),
                 AppSection(
@@ -102,12 +105,7 @@ class StatisticsScreen extends ConsumerWidget {
                 ),
                 const SizedBox(height: AppSpacing.lg),
                 AppSection(
-                  title: '핵심 숫자',
-                  child: _OverviewPanel(snapshot: snapshot, filter: filter),
-                ),
-                const SizedBox(height: AppSpacing.lg),
-                AppSection(
-                  title: '차트로 다시 보기',
+                  title: '차트',
                   child: _ChartsPanel(snapshot: snapshot, filter: filter),
                 ),
               ],
@@ -195,6 +193,7 @@ class _ControlsPanel extends StatelessWidget {
                   child: Row(
                     children: [
                       IconButton(
+                        tooltip: '이전 달',
                         onPressed: onPreviousMonth,
                         icon: const Icon(Icons.chevron_left_rounded),
                       ),
@@ -209,6 +208,7 @@ class _ControlsPanel extends StatelessWidget {
                         ),
                       ),
                       IconButton(
+                        tooltip: '다음 달',
                         onPressed: onNextMonth,
                         icon: const Icon(Icons.chevron_right_rounded),
                       ),
@@ -244,99 +244,6 @@ class _ControlsPanel extends StatelessWidget {
   }
 }
 
-class _InsightPanel extends StatelessWidget {
-  const _InsightPanel({
-    required this.snapshot,
-    required this.filter,
-  });
-
-  final StatisticsSnapshot snapshot;
-  final StatisticsTypeFilter filter;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final interpretation = buildStatisticsInterpretation(snapshot, filter);
-    final highlightColor = _highlightColorForFilter(snapshot, filter);
-    final primaryCategory = snapshot.topCategoryFor(filter);
-
-    return Card(
-      elevation: 0,
-      color: highlightColor.withValues(alpha: 0.06),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.md),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _insightSectionTitle(filter),
-              style: theme.textTheme.labelLarge?.copyWith(
-                color: highlightColor,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: highlightColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                snapshot.periodLabel,
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: highlightColor,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              interpretation.headline,
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-                height: 1.25,
-              ),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              interpretation.evidence,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.72),
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              children: [
-                _MiniHighlightChip(
-                  label: '기간',
-                  value: snapshot.periodLabel,
-                  accent: highlightColor,
-                ),
-                _MiniHighlightChip(
-                  label: _countLabelForFilter(filter),
-                  value: '${snapshot.transactionCountFor(filter)}건',
-                  accent: AppColors.primaryDark,
-                ),
-                if (primaryCategory != null)
-                  _MiniHighlightChip(
-                    label: _topCategoryLabelForFilter(filter),
-                    value: primaryCategory.label,
-                    accent: AppColors.warning,
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _OverviewPanel extends StatelessWidget {
   const _OverviewPanel({
     required this.snapshot,
@@ -350,18 +257,37 @@ class _OverviewPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final items = _overviewItemsFor(snapshot, filter);
 
-    return Wrap(
-      spacing: AppSpacing.sm,
-      runSpacing: AppSpacing.sm,
-      children: items
-          .map(
-            (item) => _MetricTile(
-              title: item.title,
-              value: item.value,
-              accent: item.accent,
-            ),
-          )
-          .toList(),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (filter == StatisticsTypeFilter.all) ...[
+          Text(
+            '지출 ${snapshot.expenseTransactionCount}건 · 수입 ${snapshot.incomeTransactionCount}건',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: AppSpacing.sm),
+        ],
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = (constraints.maxWidth - AppSpacing.sm) / 2;
+            return Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              children: [
+                for (final item in items)
+                  SizedBox(
+                    width: width >= 140 ? width : constraints.maxWidth,
+                    child: _MetricTile(
+                      title: item.title,
+                      value: item.value,
+                      accent: item.accent,
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 }
@@ -400,8 +326,6 @@ class _CategoryInsightPanel extends StatelessWidget {
       );
     }
 
-    final topCategory = categories.first;
-    final topShare = (topCategory.share * 100).toStringAsFixed(0);
     final visibleCategories = categories.take(4).toList();
 
     return Card(
@@ -412,13 +336,6 @@ class _CategoryInsightPanel extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              _topCategorySummary(topCategory.label, topShare, filter),
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            const SizedBox(height: AppSpacing.md),
             for (var i = 0; i < visibleCategories.length; i++) ...[
               _CategoryRow(
                 index: i,
@@ -527,8 +444,8 @@ class _ChartsPanel extends StatelessWidget {
                           padding: const EdgeInsets.only(bottom: AppSpacing.sm),
                           child: _LegendRow(
                             item: entry.value,
-                            color:
-                                _categoryPalette[entry.key % _categoryPalette.length],
+                            color: _categoryPalette[
+                                entry.key % _categoryPalette.length],
                           ),
                         );
                       },
@@ -540,50 +457,6 @@ class _ChartsPanel extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _MiniHighlightChip extends StatelessWidget {
-  const _MiniHighlightChip({
-    required this.label,
-    required this.value,
-    required this.accent,
-  });
-
-  final String label;
-  final String value;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurface.withValues(alpha: 0.56),
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            style: theme.textTheme.titleSmall?.copyWith(
-              color: accent,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }
@@ -601,38 +474,31 @@ class _MetricTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width =
-        ((MediaQuery.sizeOf(context).width - (AppSpacing.sm * 3)) / 2)
-            .clamp(140.0, 260.0)
-            .toDouble();
-
     return Semantics(
       container: true,
+      excludeSemantics: true,
       label: statisticsMetricSemanticLabel(title: title, value: value),
-      child: SizedBox(
-        width: width,
-        child: Card(
-          elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
-          child: Padding(
-            padding: const EdgeInsets.all(AppSpacing.md),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-                const SizedBox(height: AppSpacing.xs),
-                Text(
-                  value,
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        color: accent,
-                        fontWeight: FontWeight.w800,
-                      ),
-                ),
-              ],
-            ),
+      child: Card(
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                value,
+                style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      color: accent,
+                      fontWeight: FontWeight.w800,
+                    ),
+              ),
+            ],
           ),
         ),
       ),
@@ -857,12 +723,6 @@ List<_OverviewItem> _overviewItemsFor(
           ),
           accent: Colors.teal,
         ),
-        _OverviewItem(
-          title: '1위 수입',
-          value: snapshot.topCategoryFor(StatisticsTypeFilter.income)?.label ??
-              '-',
-          accent: AppColors.warning,
-        ),
       ];
     case StatisticsTypeFilter.expense:
       return [
@@ -883,31 +743,14 @@ List<_OverviewItem> _overviewItemsFor(
           ),
           accent: Colors.teal,
         ),
-        _OverviewItem(
-          title: '1위 지출',
-          value: snapshot.topCategoryFor(StatisticsTypeFilter.expense)?.label ??
-              '-',
-          accent: AppColors.warning,
-        ),
       ];
-  }
-}
-
-String _insightSectionTitle(StatisticsTypeFilter filter) {
-  switch (filter) {
-    case StatisticsTypeFilter.all:
-      return '이번 기간 흐름 해석';
-    case StatisticsTypeFilter.income:
-      return '이번 기간 수입 해석';
-    case StatisticsTypeFilter.expense:
-      return '이번 기간 소비 해석';
   }
 }
 
 String _categorySectionTitle(StatisticsTypeFilter filter) {
   switch (filter) {
     case StatisticsTypeFilter.all:
-      return '상위 흐름 카테고리';
+      return '상위 카테고리';
     case StatisticsTypeFilter.income:
       return '상위 수입 카테고리';
     case StatisticsTypeFilter.expense:
@@ -915,51 +758,14 @@ String _categorySectionTitle(StatisticsTypeFilter filter) {
   }
 }
 
-String _countLabelForFilter(StatisticsTypeFilter filter) {
-  switch (filter) {
-    case StatisticsTypeFilter.all:
-      return '거래 건수';
-    case StatisticsTypeFilter.income:
-      return '수입 건수';
-    case StatisticsTypeFilter.expense:
-      return '지출 건수';
-  }
-}
-
-String _topCategoryLabelForFilter(StatisticsTypeFilter filter) {
-  switch (filter) {
-    case StatisticsTypeFilter.all:
-      return '1위 흐름';
-    case StatisticsTypeFilter.income:
-      return '1위 수입';
-    case StatisticsTypeFilter.expense:
-      return '1위 지출';
-  }
-}
-
 String _emptyCategoryHeadline(StatisticsTypeFilter filter) {
   switch (filter) {
     case StatisticsTypeFilter.all:
-      return '아직 이 기간의 흐름 카테고리는 더 쌓여야 보여요.';
+      return '분류된 거래가 없어요.';
     case StatisticsTypeFilter.income:
-      return '아직 이 기간의 수입 카테고리는 더 쌓여야 보여요.';
+      return '분류된 수입이 없어요.';
     case StatisticsTypeFilter.expense:
-      return '아직 이 기간의 지출 카테고리는 더 쌓여야 보여요.';
-  }
-}
-
-String _topCategorySummary(
-  String label,
-  String share,
-  StatisticsTypeFilter filter,
-) {
-  switch (filter) {
-    case StatisticsTypeFilter.all:
-      return '$label 항목이 전체 흐름의 $share%로 가장 크게 보이고 있어요.';
-    case StatisticsTypeFilter.income:
-      return '$label 수입이 전체 수입의 $share%로 가장 크게 보이고 있어요.';
-    case StatisticsTypeFilter.expense:
-      return '$label 지출이 전체 지출의 $share%로 가장 크게 보이고 있어요.';
+      return '분류된 지출이 없어요.';
   }
 }
 
@@ -989,20 +795,6 @@ String _barLabelFor(StatisticsTypeFilter filter, int index) {
       return index == 0 ? '수입' : '';
     case StatisticsTypeFilter.expense:
       return index == 0 ? '지출' : '';
-  }
-}
-
-Color _highlightColorForFilter(
-  StatisticsSnapshot snapshot,
-  StatisticsTypeFilter filter,
-) {
-  switch (filter) {
-    case StatisticsTypeFilter.all:
-      return snapshot.balance >= 0 ? AppColors.income : AppColors.expense;
-    case StatisticsTypeFilter.income:
-      return AppColors.income;
-    case StatisticsTypeFilter.expense:
-      return AppColors.expense;
   }
 }
 
@@ -1067,7 +859,8 @@ List<BarChartGroupData> _buildBarGroups(
   }
 }
 
-List<PieChartSectionData> _buildCategorySections(List<CategoryStat> categories) {
+List<PieChartSectionData> _buildCategorySections(
+    List<CategoryStat> categories) {
   if (categories.isEmpty) {
     return [
       PieChartSectionData(
@@ -1083,7 +876,8 @@ List<PieChartSectionData> _buildCategorySections(List<CategoryStat> categories) 
     final item = categories[index];
     return PieChartSectionData(
       value: item.amount.toDouble(),
-      title: item.share >= 0.12 ? '${(item.share * 100).toStringAsFixed(0)}%' : '',
+      title:
+          item.share >= 0.12 ? '${(item.share * 100).toStringAsFixed(0)}%' : '',
       radius: 40,
       color: _categoryPalette[index % _categoryPalette.length],
       titleStyle: const TextStyle(

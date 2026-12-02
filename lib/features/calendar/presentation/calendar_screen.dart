@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/constants/app_spacing.dart';
 import '../../../core/database/app_database.dart';
 import '../../../shared/widgets/app_scaffold.dart';
+import '../../../shared/widgets/glass_card.dart';
 import '../../transactions/application/quick_entry_form_provider.dart';
 import '../application/calendar_provider.dart';
 import 'calendar_day_detail_section.dart';
@@ -36,13 +38,8 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
         ref.watch(selectedCalendarTransactionsProvider);
     final transactionSortOrder =
         ref.watch(calendarTransactionSortOrderProvider);
-    final scheme = Theme.of(context).colorScheme;
-
     final screen = AppScaffold(
       title: '달력',
-      backgroundColor: scheme.surface,
-      appBarBackgroundColor: scheme.surface,
-      contentPadding: EdgeInsets.zero,
       body: snapshotAsync.when(
         data: (snapshot) {
           final monthCells = _buildMonthCells(snapshot);
@@ -62,24 +59,29 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
                     onOpenTimeline: () => context.go('/timeline'),
                     onOpenStatistics: () => context.go('/statistics'),
                   ),
-                  CalendarMonthSurface(
-                    displayedMonth: displayedMonth,
-                    monthIncome: snapshot.totalIncome,
-                    monthExpense: snapshot.totalExpense,
-                    isMonthPickerOpen: isMonthPickerOpen,
-                    onOpenPicker: () {
-                      ref.read(calendarMonthPickerOpenProvider.notifier).state =
-                          true;
-                    },
-                    onPreviousMonth: () => _moveDisplayedMonth(-1),
-                    onNextMonth: () => _moveDisplayedMonth(1),
-                    onPreviousYear: () => _movePickerYear(-1),
-                    onNextYear: () => _movePickerYear(1),
-                    onSelectMonth: _selectDisplayedMonth,
-                    onSelectDay: _selectDate,
-                    selectedDay: selectedDate,
-                    cells: monthCells,
+                  const SizedBox(height: AppSpacing.sm),
+                  GlassCard(
+                    child: CalendarMonthSurface(
+                      displayedMonth: displayedMonth,
+                      monthIncome: snapshot.totalIncome,
+                      monthExpense: snapshot.totalExpense,
+                      isMonthPickerOpen: isMonthPickerOpen,
+                      onOpenPicker: () {
+                        ref
+                            .read(calendarMonthPickerOpenProvider.notifier)
+                            .state = true;
+                      },
+                      onPreviousMonth: () => _moveDisplayedMonth(-1),
+                      onNextMonth: () => _moveDisplayedMonth(1),
+                      onPreviousYear: () => _movePickerYear(-1),
+                      onNextYear: () => _movePickerYear(1),
+                      onSelectMonth: _selectDisplayedMonth,
+                      onSelectDay: _selectDate,
+                      selectedDay: selectedDate,
+                      cells: monthCells,
+                    ),
                   ),
+                  const SizedBox(height: AppSpacing.sm),
                   CalendarDayDetailSection(
                     snapshot: snapshot,
                     selectedDate: selectedDate,
@@ -203,9 +205,8 @@ class _CalendarScreenState extends ConsumerState<CalendarScreen> {
     }
 
     final lastDayOfMonth = DateTime(month.year, month.month + 1, 0).day;
-    final selectedDay = selectedDate.day > lastDayOfMonth
-        ? lastDayOfMonth
-        : selectedDate.day;
+    final selectedDay =
+        selectedDate.day > lastDayOfMonth ? lastDayOfMonth : selectedDate.day;
 
     return DateTime(month.year, month.month, selectedDay);
   }

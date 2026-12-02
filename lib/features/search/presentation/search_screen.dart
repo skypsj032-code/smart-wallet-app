@@ -5,11 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/theme/app_colors.dart';
-import '../../../app/theme/app_opacity.dart';
 import '../../../app/theme/app_radius.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/database/providers/database_providers.dart';
+import '../../../shared/utils/currency_formatter.dart';
 import '../../../shared/widgets/app_scaffold.dart';
 import '../../../shared/widgets/glass_card.dart';
 
@@ -34,7 +34,7 @@ class SearchFilter {
   }) {
     return SearchFilter(
       keyword: keyword ?? this.keyword,
-      type: identical(type, _sentinel) ? this.type : type as String? ,
+      type: identical(type, _sentinel) ? this.type : type as String?,
       categoryId: identical(categoryId, _sentinel)
           ? this.categoryId
           : categoryId as String?,
@@ -46,6 +46,9 @@ class SearchFilter {
 }
 
 const _sentinel = Object();
+final _amountPattern = RegExp(
+  r'^[+\-−]?(?:₩\s*)?(\d+|\d{1,3}(?:,\d{3})+)(?:\s*원)?$',
+);
 
 final searchFilterProvider =
     StateProvider<SearchFilter>((ref) => const SearchFilter());
@@ -61,14 +64,17 @@ final _allTransactionsProvider = StreamProvider<List<Transaction>>((ref) {
 final searchResultsProvider = Provider.autoDispose<List<Transaction>>((ref) {
   final all = ref.watch(_allTransactionsProvider).asData?.value ?? [];
   final filter = ref.watch(searchFilterProvider);
+  final keyword = filter.keyword.trim().toLowerCase();
+  final amountText = _amountPattern.firstMatch(keyword)?.group(1);
+  final amount =
+      amountText == null ? null : int.tryParse(amountText.replaceAll(',', ''));
 
   return all.where((tx) {
     if (filter.type != null && tx.type != filter.type) {
       return false;
     }
 
-    if (filter.keyword.isNotEmpty) {
-      final keyword = filter.keyword.toLowerCase();
+    if (keyword.isNotEmpty && tx.amount.abs() != amount) {
       final memo = (tx.memo ?? '').toLowerCase();
       final merchant = (tx.merchantName ?? '').toLowerCase();
       if (!memo.contains(keyword) && !merchant.contains(keyword)) {
@@ -89,7 +95,7 @@ final searchResultsProvider = Provider.autoDispose<List<Transaction>>((ref) {
       }
     }
 
-  return true;
+    return true;
   }).toList();
 });
 
@@ -101,66 +107,60 @@ String searchSummarySemanticLabel(
   final details = <String>[];
 
   if (filter.keyword.isNotEmpty) {
-    details.add('keyword ${filter.keyword}');
+    details.add('검색어 ${filter.keyword}');
   }
   if (filter.type != null) {
-    details.add('type ${filter.type}');
+    details.add('거래 유형 ${_typeLabel(filter.type!)}');
   }
   if (filter.categoryId != null) {
-    details.add('category selected');
+    details.add('카테고리 지정');
   }
   if (filter.accountId != null) {
-    details.add('account selected');
+    details.add('계좌 지정');
   }
 
-  final filterDescription =
-      details.isEmpty ? 'all transactions' : details.join(', ');
-  final resultDescription =
-      isLoading ? 'Results are loading.' : 'Results: $resultsCount.';
+  final filterDescription = details.isEmpty ? '전체 거래' : details.join(', ');
+  final resultDescription = isLoading ? '검색 중' : '검색 결과 $resultsCount건';
 
-  return 'Search results summary. Current filter: $filterDescription. $resultDescription';
+  return '$resultDescription. $filterDescription';
 }
 
 String searchResultSemanticLabel(Transaction transaction) {
   final details = <String>[
-    'Search result item.',
-    'type ${transaction.type}.',
-    '${_semanticCurrency(transaction.amount)} won.',
+    _typeLabel(transaction.type),
+    _formatAmount(transaction.amount),
   ];
 
   final merchant = transaction.merchantName?.trim();
   if (merchant != null && merchant.isNotEmpty) {
-    details.add('merchant $merchant.');
+    details.add('상호 $merchant');
   }
 
   final memo = transaction.memo?.trim();
-  if (memo != null && memo.isNotEmpty) {
-    details.add('memo $memo.');
+  if (memo != null && memo.isNotEmpty && memo != merchant) {
+    details.add('메모 $memo');
   }
 
-  details.add(
-    'Occurred on ${transaction.occurredAt.year}-${transaction.occurredAt.month.toString().padLeft(2, '0')}-${transaction.occurredAt.day.toString().padLeft(2, '0')}.',
-  );
-  return details.join(' ');
+  final date = transaction.occurredAt;
+  final minute = date.minute.toString().padLeft(2, '0');
+  details
+      .add('${date.year}년 ${date.month}월 ${date.day}일 ${date.hour}시 $minute분');
+  return details.join(', ');
 }
 
-String _semanticCurrency(int amount) {
-  final digits = amount.abs().toString();
-  final buffer = StringBuffer();
+String _formatAmount(int amount) => '${formatAbsoluteAmount(amount)}원';
 
-  for (var i = 0; i < digits.length; i++) {
-    final reverseIndex = digits.length - i;
-    buffer.write(digits[i]);
-    if (reverseIndex > 1 && reverseIndex % 3 == 1) {
-      buffer.write(',');
-    }
-  }
-
-  return buffer.toString();
-}
+String _typeLabel(String type) => switch (type) {
+      'expense' => '지출',
+      'income' => '수입',
+      'transfer' => '이체',
+      _ => '기타 거래',
+    };
 
 class SearchScreen extends ConsumerStatefulWidget {
-  const SearchScreen({super.key});
+  const SearchScreen({super.key, this.autofocus = false});
+
+  final bool autofocus;
 
   @override
   ConsumerState<SearchScreen> createState() => _SearchScreenState();
@@ -203,53 +203,62 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     return AppScaffold(
       title: '거래 검색',
-      body: Column(
-        children: [
-          _SearchControlCard(
-            controller: _keywordController,
-            filter: filter,
-            hasActiveFilter: hasActiveFilter,
-            isLoading: isLoading,
-            resultsCount: results.length,
-            summaryText: _buildFilterSummary(filter),
-            onKeywordChanged: _onKeywordChanged,
-            onClearKeyword: () {
-              _keywordController.clear();
-              ref
+      body: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: _SearchControlCard(
+              controller: _keywordController,
+              autofocus: widget.autofocus,
+              filter: filter,
+              hasActiveFilter: hasActiveFilter,
+              isLoading: isLoading,
+              resultsCount: results.length,
+              summaryText: _buildFilterSummary(filter),
+              onKeywordChanged: _onKeywordChanged,
+              onClearKeyword: () {
+                _debounce?.cancel();
+                _keywordController.clear();
+                ref
+                    .read(searchFilterProvider.notifier)
+                    .update((state) => state.copyWith(keyword: ''));
+              },
+              onReset: _resetFilters,
+              onSelectType: (type) => ref
                   .read(searchFilterProvider.notifier)
-                  .update((state) => state.copyWith(keyword: ''));
-            },
-            onReset: _resetFilters,
-            onSelectType: (type) => ref
-                .read(searchFilterProvider.notifier)
-                .update((state) => state.copyWith(type: type)),
+                  .update((state) => state.copyWith(type: type)),
+            ),
           ),
-          const SizedBox(height: AppSpacing.xs),
-          Expanded(
-            child: switch ((isLoading, results.isEmpty)) {
-              (true, _) => const Center(child: CircularProgressIndicator()),
-              (false, true) => _EmptySearchState(
+          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.xs)),
+          switch ((isLoading, results.isEmpty)) {
+            (true, _) => const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            (false, true) => SliverFillRemaining(
+                hasScrollBody: false,
+                child: _EmptySearchState(
                   hasActiveFilter: hasActiveFilter,
                   onReset: hasActiveFilter ? _resetFilters : null,
                 ),
-              (false, false) => ListView.separated(
-                  padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+              ),
+            (false, false) => SliverPadding(
+                padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+                sliver: SliverList.separated(
                   itemCount: results.length,
                   separatorBuilder: (_, __) =>
                       const SizedBox(height: AppSpacing.xs),
-                  itemBuilder: (context, index) {
-                    final transaction = results[index];
-                    return _SearchResultTile(transaction: transaction);
-                  },
+                  itemBuilder: (context, index) =>
+                      _SearchResultTile(transaction: results[index]),
                 ),
-            },
-          ),
+              ),
+          },
         ],
       ),
     );
   }
 
   void _resetFilters() {
+    _debounce?.cancel();
     _keywordController.clear();
     ref.read(searchFilterProvider.notifier).state = const SearchFilter();
   }
@@ -283,24 +292,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     return parts.join(' · ');
   }
-
-  String _typeLabel(String type) {
-    switch (type) {
-      case 'expense':
-        return '지출';
-      case 'income':
-        return '수입';
-      case 'transfer':
-        return '이체';
-      default:
-        return type;
-    }
-  }
 }
 
 class _SearchControlCard extends StatelessWidget {
   const _SearchControlCard({
     required this.controller,
+    required this.autofocus,
     required this.filter,
     required this.hasActiveFilter,
     required this.isLoading,
@@ -313,6 +310,7 @@ class _SearchControlCard extends StatelessWidget {
   });
 
   final TextEditingController controller;
+  final bool autofocus;
   final SearchFilter filter;
   final bool hasActiveFilter;
   final bool isLoading;
@@ -326,9 +324,9 @@ class _SearchControlCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final resultLabel = isLoading
-        ? '검색 조건을 적용하는 중'
-        : '검색 결과 ${resultsCount.toString()}건';
+    final scheme = theme.colorScheme;
+    final resultLabel =
+        isLoading ? '검색 조건을 적용하는 중' : '검색 결과 ${resultsCount.toString()}건';
 
     return GlassCard(
       blur: 16,
@@ -336,15 +334,13 @@ class _SearchControlCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Semantics(
-            textField: true,
-            label: 'Search transactions by merchant or memo',
-            hint: 'Type a keyword to filter transactions.',
-            child: TextField(
+          TextField(
             controller: controller,
+            autofocus: autofocus,
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
-              hintText: '예: 배달의민족, 월세, 이체',
+              labelText: '상호·메모·금액 검색',
+              hintText: '예: 3,200원',
               prefixIcon: const Icon(Icons.search_rounded),
               suffixIcon: filter.keyword.isNotEmpty
                   ? IconButton(
@@ -354,7 +350,7 @@ class _SearchControlCard extends StatelessWidget {
                     )
                   : null,
               filled: true,
-              fillColor: Colors.white.withValues(alpha: 0.20),
+              fillColor: scheme.surfaceContainer,
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(18),
                 borderSide: BorderSide.none,
@@ -364,8 +360,7 @@ class _SearchControlCard extends StatelessWidget {
                 vertical: 16,
               ),
             ),
-              onChanged: onKeywordChanged,
-            ),
+            onChanged: onKeywordChanged,
           ),
           const SizedBox(height: AppSpacing.sm),
           Row(
@@ -414,63 +409,64 @@ class _SearchControlCard extends StatelessWidget {
           const SizedBox(height: AppSpacing.sm),
           Semantics(
             container: true,
+            excludeSemantics: true,
             label: searchSummarySemanticLabel(
               filter,
               resultsCount,
               isLoading: isLoading,
             ),
             child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-              vertical: AppSpacing.sm,
-            ),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.26),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.sm,
+              ),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: scheme.outlineVariant,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          summaryText,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          resultLabel,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: scheme.onSurface,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(
+                      Icons.receipt_long_rounded,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                ],
               ),
             ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        summaryText,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: Colors.white.withValues(alpha: AppOpacity.textSoft),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        resultLabel,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.22),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: const Icon(
-                    Icons.receipt_long_rounded,
-                    color: Colors.white,
-                  ),
-                ),
-              ],
-            ),
-          ),
           ),
         ],
       ),
@@ -492,6 +488,7 @@ class _TypeChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
 
     return ChoiceChip(
       label: Text(label),
@@ -501,11 +498,11 @@ class _TypeChip extends StatelessWidget {
       side: BorderSide.none,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       labelStyle: theme.textTheme.labelLarge?.copyWith(
-        color: selected ? Colors.white : Colors.white.withValues(alpha: 0.86),
+        color: selected ? scheme.onPrimary : scheme.onSurface,
         fontWeight: FontWeight.w700,
       ),
-      backgroundColor: Colors.white.withValues(alpha: AppOpacity.chipSelected),
-      selectedColor: Colors.white.withValues(alpha: 0.24),
+      backgroundColor: scheme.surfaceContainerHigh,
+      selectedColor: scheme.primary,
     );
   }
 }
@@ -518,14 +515,16 @@ class _SearchResultTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final title = _title(transaction);
-    final subtitle = _subtitle(transaction);
+    final subtitle = _subtitle(transaction, title);
     final iconColor = _iconColor(transaction.type);
     final trailingTop = _amountText(transaction);
     final trailingBottom = _formatDateTime(transaction.occurredAt);
 
     return Semantics(
       container: true,
+      excludeSemantics: true,
       label: searchResultSemanticLabel(transaction),
       child: GlassCard(
         blur: 12,
@@ -534,15 +533,13 @@ class _SearchResultTile extends StatelessWidget {
           horizontal: AppSpacing.md,
           vertical: 14,
         ),
-        child: Padding(
-        padding: EdgeInsets.zero,
         child: Row(
           children: [
             Container(
               width: 46,
               height: 46,
               decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: AppOpacity.overlayHighlightDark),
+                color: scheme.surfaceContainerHigh,
                 borderRadius: BorderRadius.circular(AppRadius.xl),
               ),
               child: Icon(
@@ -561,7 +558,7 @@ class _SearchResultTile extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleSmall?.copyWith(
-                      color: Colors.white,
+                      color: scheme.onSurface,
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -571,7 +568,7 @@ class _SearchResultTile extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: Colors.white.withValues(alpha: AppOpacity.iconInactive),
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
                 ],
@@ -585,21 +582,20 @@ class _SearchResultTile extends StatelessWidget {
                   trailingTop,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: scheme.onSurface,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   trailingBottom,
                   style: theme.textTheme.bodySmall?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.70),
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
               ],
             ),
           ],
         ),
-      ),
       ),
     );
   }
@@ -617,32 +613,14 @@ class _SearchResultTile extends StatelessWidget {
     return _typeLabel(transaction.type);
   }
 
-  String _subtitle(Transaction transaction) {
+  String _subtitle(Transaction transaction, String title) {
     final memo = transaction.memo?.trim();
-    final merchant = transaction.merchantName?.trim();
-    final parts = <String>[];
-
-    if (merchant != null && merchant.isNotEmpty) {
-      parts.add(merchant);
-    }
-    if (memo != null && memo.isNotEmpty && memo != merchant) {
-      parts.add(memo);
-    }
-    parts.add(_typeLabel(transaction.type));
+    final type = _typeLabel(transaction.type);
+    final parts = [
+      if (memo != null && memo.isNotEmpty && memo != title) memo,
+      if (type != title) type,
+    ];
     return parts.join(' · ');
-  }
-
-  String _typeLabel(String type) {
-    switch (type) {
-      case 'expense':
-        return '지출';
-      case 'income':
-        return '수입';
-      case 'transfer':
-        return '이체';
-      default:
-        return type;
-    }
   }
 
   String _amountText(Transaction transaction) {
@@ -651,7 +629,7 @@ class _SearchResultTile extends StatelessWidget {
       'income' => '+',
       _ => '',
     };
-    return '$prefix${_formatCurrency(transaction.amount)}';
+    return '$prefix${_formatAmount(transaction.amount)}';
   }
 
   Color _iconColor(String type) {
@@ -674,21 +652,6 @@ class _SearchResultTile extends StatelessWidget {
       default:
         return Icons.swap_horiz_rounded;
     }
-  }
-
-  String _formatCurrency(int amount) {
-    final raw = amount.abs().toString();
-    final buffer = StringBuffer();
-
-    for (var i = 0; i < raw.length; i++) {
-      final reverseIndex = raw.length - i;
-      buffer.write(raw[i]);
-      if (reverseIndex > 1 && reverseIndex % 3 == 1) {
-        buffer.write(',');
-      }
-    }
-
-    return '$buffer원';
   }
 
   String _formatDate(DateTime dateTime) {
@@ -716,9 +679,7 @@ class _EmptySearchState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final title = hasActiveFilter
-        ? '조건에 맞는 거래가 없어요'
-        : '아직 검색한 거래가 없어요';
+    final title = hasActiveFilter ? '조건에 맞는 거래가 없어요' : '아직 거래가 없어요';
 
     return Center(
       child: Padding(
@@ -730,13 +691,13 @@ class _EmptySearchState extends StatelessWidget {
               width: 76,
               height: 76,
               decoration: BoxDecoration(
-                color: const Color(0xFFF3F0EA),
+                color: theme.colorScheme.surfaceContainerHigh,
                 borderRadius: BorderRadius.circular(26),
               ),
               child: Icon(
                 Icons.search_off_rounded,
                 size: 34,
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.42),
+                color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
             const SizedBox(height: AppSpacing.md),
@@ -747,18 +708,6 @@ class _EmptySearchState extends StatelessWidget {
                 fontWeight: FontWeight.w800,
               ),
             ),
-            const SizedBox(height: AppSpacing.md),
-            const Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _HintChip(label: '배달의민족'),
-                _HintChip(label: '월세'),
-                _HintChip(label: '카페'),
-                _HintChip(label: '이체'),
-              ],
-            ),
             if (onReset != null) ...[
               const SizedBox(height: AppSpacing.md),
               TextButton.icon(
@@ -768,33 +717,6 @@ class _EmptySearchState extends StatelessWidget {
               ),
             ],
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _HintChip extends StatelessWidget {
-  const _HintChip({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF7F4EE),
-        borderRadius: BorderRadius.circular(AppRadius.full),
-        border: Border.all(color: const Color(0xFFE9E1D4)),
-      ),
-      child: Text(
-        label,
-        style: theme.textTheme.labelMedium?.copyWith(
-          fontWeight: FontWeight.w700,
-          color: theme.colorScheme.onSurface,
         ),
       ),
     );

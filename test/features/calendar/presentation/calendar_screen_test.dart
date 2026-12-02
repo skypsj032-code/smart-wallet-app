@@ -10,6 +10,8 @@ import 'package:smart_wallet_app/features/calendar/presentation/calendar_referen
 import 'package:smart_wallet_app/features/calendar/presentation/calendar_screen.dart';
 import 'package:smart_wallet_app/features/root/presentation/app_shell.dart';
 import 'package:smart_wallet_app/features/transactions/application/quick_entry_options_provider.dart';
+import 'package:smart_wallet_app/shared/widgets/app_scaffold.dart';
+import 'package:smart_wallet_app/shared/widgets/glass_card.dart';
 
 void main() {
   final may5 = DateTime(2026, 5, 5);
@@ -72,7 +74,7 @@ void main() {
     ),
   ];
 
-  testWidgets('calendar detail renders a flat reference layout shell',
+  testWidgets('calendar uses the shared backdrop and glass month panel',
       (WidgetTester tester) async {
     await _pumpCalendarScreen(
       tester,
@@ -83,7 +85,18 @@ void main() {
     expect(find.byKey(const Key('calendar-reference-page')), findsOneWidget);
     expect(find.byKey(const Key('calendar-reference-tabs')), findsOneWidget);
     expect(find.byKey(const Key('calendar-month-surface')), findsOneWidget);
-    expect(find.byKey(const Key('calendar-day-detail-section')), findsOneWidget);
+    expect(
+        find.byKey(const Key('calendar-day-detail-section')), findsOneWidget);
+    final scaffold = tester.widget<AppScaffold>(find.byType(AppScaffold));
+    expect(scaffold.backgroundColor, isNull);
+    expect(scaffold.appBarBackgroundColor, isNull);
+    expect(
+      find.ancestor(
+        of: find.byKey(const Key('calendar-month-surface')),
+        matching: find.byType(GlassCard),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('legacy explorer chrome is no longer rendered',

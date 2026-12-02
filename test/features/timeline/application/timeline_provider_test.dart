@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' as drift;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -141,6 +143,8 @@ void main() {
       'middle',
     ]);
     expect(initial.hasMore, isTrue);
+    expect(initial.totalExpense, 6000);
+    expect(initial.totalIncome, 0);
 
     container.read(timelineVisibleLimitProvider.notifier).state +=
         container.read(timelinePageSizeProvider);
@@ -152,6 +156,26 @@ void main() {
       'oldest',
     ]);
     expect(expanded.hasMore, isFalse);
+    expect(expanded.totalExpense, initial.totalExpense);
+    final afterDelete = Completer<TimelineSnapshot>();
+    final changes = container.listen(timelineTransactionsProvider, (_, value) {
+      final snapshot = value.valueOrNull;
+      if (snapshot != null &&
+          snapshot.totalCount == 2 &&
+          !afterDelete.isCompleted) {
+        afterDelete.complete(snapshot);
+      }
+    });
+    addTearDown(changes.close);
+    await (database.update(database.transactions)
+          ..where((row) => row.localId.equals('oldest')))
+        .write(TransactionsCompanion(
+            deletedAt: drift.Value(DateTime(2026, 5, 4))));
+    expect((await afterDelete.future).totalExpense, 5000);
+    container.read(timelineControllerProvider.notifier).selectType('income');
+    final income = await container.read(timelineTransactionsProvider.future);
+    expect(income.totalExpense, 0);
+    expect(income.totalCount, 0);
   });
 
   test('changing timeline filter resets the visible limit to the page size',

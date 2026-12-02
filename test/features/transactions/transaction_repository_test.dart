@@ -1,6 +1,7 @@
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_wallet_app/core/database/app_database.dart';
+import 'package:smart_wallet_app/features/ocr/data/ocr_draft_repository.dart';
 import 'package:smart_wallet_app/features/transactions/application/quick_entry_form_provider.dart';
 import 'package:smart_wallet_app/features/transactions/data/transaction_repository.dart';
 
@@ -44,6 +45,54 @@ void main() {
     expect(rows.single.fromAccountId, isNull);
     expect(rows.single.toAccountId, isNull);
     expect(rows.single.memo, 'lunch');
+  });
+
+  test('only one concurrent save can use the same receipt draft', () async {
+    final receipts = OcrDraftRepository(database);
+    final draftId = await receipts.createDraft(status: 'reviewRequired');
+    final form = QuickEntryFormState(
+      amount: '8900',
+      accountId: 'cash',
+      ocrDraftId: draftId,
+    );
+    final results = await Future.wait([
+      for (var i = 0; i < 2; i++)
+        repository.createFromQuickEntry(form).then<Object?>((_) => null,
+            onError: (Object error) => error),
+    ]);
+
+    expect(results.whereType<StateError>(), hasLength(1));
+    expect((await database.select(database.transactions).get()).single.amount,
+        8900);
+    expect((await receipts.watchLatestDraft().first)?.ocrStatus, 'discarded');
+    await expectLater(
+      receipts.updateDraft(localId: draftId, status: 'reviewRequired'),
+      throwsA(isA<OcrDraftMissingException>()),
+    );
+  });
+
+  test('a failed transaction insert leaves the receipt open for retry', () async {
+    final receipts = OcrDraftRepository(database);
+    final draftId = await receipts.createDraft(status: 'reviewRequired');
+    final form = QuickEntryFormState(
+      amount: '8900',
+      accountId: 'cash',
+      ocrDraftId: draftId,
+    );
+    await database.customStatement('''
+      CREATE TRIGGER reject_test_insert BEFORE INSERT ON transactions
+      BEGIN SELECT RAISE(ABORT, 'Test write failure'); END;
+    ''');
+
+    await expectLater(repository.createFromQuickEntry(form), throwsException);
+    expect((await receipts.watchLatestDraft().first)?.ocrStatus,
+        'reviewRequired');
+    expect(await database.select(database.transactions).get(), isEmpty);
+
+    await database.customStatement('DROP TRIGGER reject_test_insert');
+    await repository.createFromQuickEntry(form);
+    expect((await database.select(database.transactions).get()).single.amount,
+        8900);
   });
 
   test('createFromQuickEntry rejects transfer between the same account', () async {

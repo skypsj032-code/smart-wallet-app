@@ -346,6 +346,30 @@ void main() {
     expect(draft.categoryGuess, '직접 적은 분류');
   });
 
+  test('저장한 영수증은 촬영 상태에 남거나 앱에서 복원되지 않는다', () async {
+    container = ProviderContainer(overrides: [
+      ocrImageStoreProvider.overrideWithValue(_FakeImageStore()),
+      appDatabaseProvider.overrideWithValue(database),
+      ocrServiceProvider
+          .overrideWithValue(_FakeOcrService(capturePath: 'receipt.jpg')),
+    ]);
+    final notifier = container!.read(ocrCaptureProvider.notifier);
+    await notifier.runCaptureFlow();
+    final draftId = container!.read(ocrCaptureProvider).localId!;
+
+    await OcrDraftRepository(database).consumeDraft(draftId);
+    notifier.clearRecordedDraft(draftId);
+    expect(container!.read(ocrCaptureProvider).status, OcrFlowStatus.idle);
+    expect(container!.read(ocrCaptureProvider).localId, isNull);
+    container!.dispose();
+
+    container = ProviderContainer(overrides: [
+      appDatabaseProvider.overrideWithValue(database),
+    ]);
+    await container!.read(ocrCaptureProvider.notifier).waitForRestoration();
+    expect(container!.read(ocrCaptureProvider).status, OcrFlowStatus.idle);
+  });
+
   test('초안을 삭제한 뒤에는 provider를 다시 만들어도 복원하지 않는다', () async {
     container = ProviderContainer(overrides: [
       ocrImageStoreProvider.overrideWithValue(_FakeImageStore()),

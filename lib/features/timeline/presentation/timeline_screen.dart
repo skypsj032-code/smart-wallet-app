@@ -9,10 +9,10 @@ import '../../../app/theme/app_radius.dart';
 import '../../../app/theme/app_sizes.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../shared/utils/currency_formatter.dart';
-import '../../../shared/widgets/app_metric_strip.dart';
+import '../../../core/database/app_database.dart';
+import '../../../shared/widgets/glass_card.dart';
 import '../../../shared/widgets/app_scaffold.dart';
-import '../../../shared/widgets/app_section_intro.dart';
-import '../../../shared/widgets/app_status_chip.dart';
+import '../../transactions/application/quick_entry_exit_coordinator.dart';
 import '../../transactions/application/quick_entry_form_provider.dart';
 import '../../transactions/data/transaction_repository.dart';
 import '../application/timeline_provider.dart';
@@ -32,69 +32,36 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
 
     return AppScaffold(
       title: '내역',
+      actions: [
+        IconButton(
+          tooltip: '거래 검색',
+          onPressed: () => context.push('/timeline/search'),
+          icon: const Icon(Icons.search_rounded),
+        ),
+      ],
       body: timelineAsync.when(
         data: (snapshot) {
           final items = snapshot.items;
 
-          // 필터된 항목의 수입/지출 합계
-          int totalIncome = 0;
-          int totalExpense = 0;
-          for (final tx in items) {
-            if (tx.type == 'income') totalIncome += tx.amount;
-            if (tx.type == 'expense') totalExpense += tx.amount;
-          }
-
           return ListView(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.md,
-              AppSpacing.md,
-              AppSpacing.md,
-              144,
-            ),
+            key: const PageStorageKey('timeline-scroll'),
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
             children: [
-              _TimelineSummaryCard(
-                totalCount: snapshot.totalCount,
-                visibleCount: items.length,
+              _TypeFilterBar(
                 selectedType: selectedType,
-                totalIncome: totalIncome,
-                totalExpense: totalExpense,
+                onSelected:
+                    ref.read(timelineControllerProvider.notifier).selectType,
               ),
               const SizedBox(height: AppSpacing.md),
-              AppSectionIntro(
-                title: '필터',
-                trailing: items.isEmpty
-                    ? null
-                    : AppStatusChip(
-                        label: '${items.length}건',
-                        dotColor: AppColors.primary,
-                      ),
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              Semantics(
-                container: true,
-                label: 'Timeline filters',
-                hint: 'Choose a transaction type filter',
-                child: _TypeFilterBar(
-                  selectedType: selectedType,
-                  onSelected: (type) =>
-                      ref.read(timelineControllerProvider.notifier).selectType(type),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              const AppSectionIntro(
-                title: '최근 내역',
-              ),
-              const SizedBox(height: AppSpacing.sm),
+              _TimelineSummaryCard(
+                  snapshot: snapshot, selectedType: selectedType),
+              const SizedBox(height: AppSpacing.lg),
               items.isEmpty
                   ? _TimelineEmptyState(selectedType: selectedType)
                   : _TimelineList(
                       items: items,
-                      onEdit: (tx) {
-                        ref
-                            .read(quickEntryFormProvider.notifier)
-                            .loadTransaction(tx);
-                        context.pushNamed('quick-entry');
-                      },
+                      hasMore: snapshot.hasMore,
+                      onEdit: (tx) => _editTransaction(context, tx),
                       onDelete: (tx) => _deleteTransaction(context, tx),
                     ),
               if (snapshot.hasMore) ...[
@@ -120,13 +87,20 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
     );
   }
 
-  Future<void> _deleteTransaction(BuildContext context, dynamic tx) async {
+  Future<void> _editTransaction(BuildContext context, Transaction tx) async {
+    if (!await confirmReplacingQuickEntryDraft(context, ref,
+            continueLabel: '거래 열기') ||
+        !context.mounted) return;
+    ref.read(quickEntryFormProvider.notifier).loadTransaction(tx);
+    context.push('/quick-entry');
+  }
+
+  Future<void> _deleteTransaction(BuildContext context, Transaction tx) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
           title: const Text('거래를 숨길까요?'),
-          content: const Text('이 거래를 숨기겠습니까?'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -169,100 +143,50 @@ class _TimelineScreenState extends ConsumerState<TimelineScreen> {
 }
 
 class _TimelineSummaryCard extends StatelessWidget {
-  const _TimelineSummaryCard({
-    required this.totalCount,
-    required this.visibleCount,
-    required this.selectedType,
-    required this.totalIncome,
-    required this.totalExpense,
-  });
+  const _TimelineSummaryCard(
+      {required this.snapshot, required this.selectedType});
 
-  final int totalCount;
-  final int visibleCount;
+  final TimelineSnapshot snapshot;
   final String? selectedType;
-  final int totalIncome;
-  final int totalExpense;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final net = totalIncome - totalExpense;
-    final netColor = net >= 0 ? AppColors.income : AppColors.expense;
+    final (label, value) = switch (selectedType) {
+      'income' => ('수입 합계', formatCurrency(snapshot.totalIncome)),
+      'expense' => ('지출 합계', formatCurrency(snapshot.totalExpense)),
+      'transfer' => ('이체', null),
+      _ => (
+          '수입 − 지출',
+          formatCurrency(snapshot.totalIncome - snapshot.totalExpense)
+        ),
+    };
 
-    return Semantics(
-      container: true,
-      label: _timelineSummarySemanticLabel(
-        totalCount: totalCount,
-        visibleCount: visibleCount,
-        selectedType: selectedType,
-        totalIncome: totalIncome,
-        totalExpense: totalExpense,
-        net: net,
-      ),
-      child: Card(
-        child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.md),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const AppStatusChip(
-              label: 'LEDGER VIEW',
-              dotColor: AppColors.primary,
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Row(
+    return GlassCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: AppSpacing.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(label, style: theme.textTheme.titleSmall),
+              if (value != null) Text(value, style: theme.textTheme.titleLarge),
+              Text('${snapshot.totalCount}건', style: theme.textTheme.bodySmall),
+            ],
+          ),
+          if (selectedType == null) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Wrap(
+              spacing: AppSpacing.md,
               children: [
-                Expanded(
-                  child: AppMetricStrip(
-                    label: '수입',
-                    value: '+${formatCurrency(totalIncome)}',
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: AppMetricStrip(
-                    label: '지출',
-                    value: '-${formatCurrency(totalExpense)}',
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '순수익',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${net >= 0 ? '+' : ''}${formatCurrency(net)}',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: netColor,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
+                Text('수입 ${formatCurrency(snapshot.totalIncome)}'),
+                Text('지출 ${formatCurrency(snapshot.totalExpense)}'),
               ],
             ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              selectedType == null
-                  ? '전체 $totalCount건'
-                  : '$visibleCount건 표시 중 (전체 $totalCount건)',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
           ],
-        ),
-      ),
+        ],
       ),
     );
   }
@@ -332,7 +256,8 @@ class _FilterChipButton extends StatelessWidget {
       label: Text(label),
       selected: selected,
       showCheckmark: false,
-      selectedColor: theme.colorScheme.primary.withValues(alpha: AppOpacity.focused),
+      selectedColor:
+          theme.colorScheme.primary.withValues(alpha: AppOpacity.focused),
       side: BorderSide(
         color: selected
             ? theme.colorScheme.primary.withValues(alpha: AppOpacity.dragged)
@@ -385,18 +310,20 @@ class _TimelineEmptyState extends StatelessWidget {
 class _TimelineList extends StatelessWidget {
   const _TimelineList({
     required this.items,
+    required this.hasMore,
     required this.onEdit,
     required this.onDelete,
   });
 
-  final List<dynamic> items;
-  final ValueChanged<dynamic> onEdit;
-  final ValueChanged<dynamic> onDelete;
+  final List<Transaction> items;
+  final bool hasMore;
+  final ValueChanged<Transaction> onEdit;
+  final ValueChanged<Transaction> onDelete;
 
   @override
   Widget build(BuildContext context) {
     // 날짜별 그룹화 (순서 유지)
-    final groupedItems = <String, List<dynamic>>{};
+    final groupedItems = <String, List<Transaction>>{};
     for (final tx in items) {
       final key = _dateKey(tx.occurredAt);
       groupedItems.putIfAbsent(key, () => []).add(tx);
@@ -408,12 +335,15 @@ class _TimelineList extends StatelessWidget {
         final key = dateKeys[groupIndex];
         final transactions = groupedItems[key]!;
 
-        // 일간 소계 계산 (이체 제외)
         int dayIncome = 0;
         int dayExpense = 0;
-        for (final tx in transactions) {
-          if (tx.type == 'income') dayIncome += tx.amount as int;
-          if (tx.type == 'expense') dayExpense += tx.amount as int;
+        final mayBePartial = hasMore && groupIndex == dateKeys.length - 1;
+        // ponytail: Skip the last day’s totals when a hidden page may include it.
+        if (!mayBePartial) {
+          for (final tx in transactions) {
+            if (tx.type == 'income') dayIncome += tx.amount;
+            if (tx.type == 'expense') dayExpense += tx.amount;
+          }
         }
 
         return Padding(
@@ -425,9 +355,9 @@ class _TimelineList extends StatelessWidget {
               children: [
                 // 날짜 헤더 + 일간 소계
                 _DayGroupHeader(
-                  date: transactions.first.occurredAt as DateTime,
-                  dayIncome: dayIncome,
-                  dayExpense: dayExpense,
+                  date: transactions.first.occurredAt,
+                  dayIncome: mayBePartial ? null : dayIncome,
+                  dayExpense: mayBePartial ? null : dayExpense,
                 ),
                 const Divider(height: 1),
                 // 거래 목록
@@ -477,24 +407,24 @@ class _TimelineLoadMoreButton extends StatelessWidget {
       hint: 'Double tap to load more transactions',
       child: Card(
         child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.md),
-        child: Column(
-          children: [
-            Text(
-              '$loadedCount / $totalCount',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: Column(
+            children: [
+              Text(
+                '$loadedCount / $totalCount',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            OutlinedButton(
-              key: const Key('timeline-load-more-button'),
-              onPressed: onPressed,
-              child: const Text('더 보기'),
-            ),
-          ],
+              const SizedBox(height: AppSpacing.sm),
+              OutlinedButton(
+                key: const Key('timeline-load-more-button'),
+                onPressed: onPressed,
+                child: const Text('더 보기'),
+              ),
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -508,54 +438,55 @@ class _DayGroupHeader extends StatelessWidget {
   });
 
   final DateTime date;
-  final int dayIncome;
-  final int dayExpense;
+  final int? dayIncome;
+  final int? dayExpense;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
+    final income = dayIncome;
+    final expense = dayExpense;
     return Semantics(
       header: true,
-      label: _dayGroupSemanticLabel(date, dayIncome, dayExpense),
+      label: income == null || expense == null
+          ? '더 보기에서 이 날짜의 합계를 확인할 수 있어요.'
+          : null,
       child: Padding(
         padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.md,
-        vertical: 10,
-      ),
-      child: Row(
-        children: [
-          // 날짜 레이블
-          Text(
-            _sectionDateLabel(date),
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const Spacer(),
-          // 수입 소계
-          if (dayIncome > 0) ...[
+          horizontal: AppSpacing.md,
+          vertical: 10,
+        ),
+        child: Row(
+          children: [
             Text(
-              '+${formatCurrency(dayIncome)}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: AppColors.income,
-                fontWeight: FontWeight.w600,
+              _sectionDateLabel(date),
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
               ),
             ),
-          ],
-          // 지출 소계
-          if (dayExpense > 0) ...[
-            if (dayIncome > 0) const SizedBox(width: 8),
-            Text(
-              '-${formatCurrency(dayExpense)}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: AppColors.expense,
-                fontWeight: FontWeight.w600,
+            const Spacer(),
+            if (income != null && income > 0) ...[
+              Text(
+                '+${formatCurrency(income)}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: AppColors.income,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
+            ],
+            if (expense != null && expense > 0) ...[
+              if (income != null && income > 0) const SizedBox(width: 8),
+              Text(
+                '-${formatCurrency(expense)}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: AppColors.expense,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ],
-        ],
-      ),
+        ),
       ),
     );
   }
@@ -571,7 +502,7 @@ class _SwipeableTile extends StatelessWidget {
     required this.onDelete,
   });
 
-  final dynamic transaction;
+  final Transaction transaction;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
 
@@ -580,48 +511,47 @@ class _SwipeableTile extends StatelessWidget {
     final theme = Theme.of(context);
     return Semantics(
       container: true,
-      label: _transactionSemanticLabel(transaction),
-      hint: 'Swipe left to delete. Use the menu for more actions.',
+      hint: '탭하여 수정',
       child: Dismissible(
         key: ValueKey('dismissible_${transaction.localId}'),
         direction: DismissDirection.endToStart,
         background: Container(
-        alignment: Alignment.centerRight,
-        padding: const EdgeInsets.only(right: AppSpacing.lg),
-        color: theme.colorScheme.errorContainer,
-        child: Icon(
-          Icons.delete_outline_rounded,
-          color: theme.colorScheme.onErrorContainer,
-        ),
-      ),
-      confirmDismiss: (direction) async {
-        HapticFeedback.mediumImpact();
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('거래 숨기기'),
-            content: const Text('이 거래를 목록에서 숨길까요?\n설정에서 복원할 수 있습니다.'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('취소'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                style: FilledButton.styleFrom(
-                  backgroundColor: theme.colorScheme.error,
-                ),
-                child: const Text('숨기기'),
-              ),
-            ],
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.only(right: AppSpacing.lg),
+          color: theme.colorScheme.errorContainer,
+          child: Icon(
+            Icons.delete_outline_rounded,
+            color: theme.colorScheme.onErrorContainer,
           ),
-        );
-        return confirmed ?? false;
-      },
-      onDismissed: (_) {
-        HapticFeedback.lightImpact();
-        onDelete();
-      },
+        ),
+        confirmDismiss: (direction) async {
+          HapticFeedback.mediumImpact();
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('거래 숨기기'),
+              content: const Text('이 거래를 목록에서 숨길까요?\n설정에서 복원할 수 있습니다.'),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(false),
+                  child: const Text('취소'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: theme.colorScheme.error,
+                  ),
+                  child: const Text('숨기기'),
+                ),
+              ],
+            ),
+          );
+          return confirmed ?? false;
+        },
+        onDismissed: (_) {
+          HapticFeedback.lightImpact();
+          onDelete();
+        },
         child: _TimelineTile(
           transaction: transaction,
           onEdit: onEdit,
@@ -639,7 +569,7 @@ class _TimelineTile extends StatelessWidget {
     required this.onDelete,
   });
 
-  final dynamic transaction;
+  final Transaction transaction;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
 
@@ -666,7 +596,9 @@ class _TimelineTile extends StatelessWidget {
             isDark: isDark,
           );
 
+    final subtitle = _secondaryLabel(transaction);
     return ListTile(
+      onTap: onEdit,
       contentPadding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
       leading: Container(
         width: AppSizes.avatarMD,
@@ -683,15 +615,14 @@ class _TimelineTile extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontWeight: FontWeight.w600),
       ),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: Text(
-          _secondaryLabel(transaction),
-          style: Theme.of(context).textTheme.bodySmall,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle,
+              style: Theme.of(context).textTheme.bodySmall,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
       trailing: SizedBox(
         width: 120,
         child: Row(
@@ -722,7 +653,7 @@ class _TimelineTile extends StatelessWidget {
               ),
             ),
             PopupMenuButton<String>(
-              tooltip: 'More actions',
+              tooltip: '거래 옵션',
               onSelected: (value) {
                 if (value == 'edit') {
                   onEdit();
@@ -748,35 +679,6 @@ class _TimelineTile extends StatelessWidget {
   }
 }
 
-String _timelineSummarySemanticLabel({
-  required int totalCount,
-  required int visibleCount,
-  required String? selectedType,
-  required int totalIncome,
-  required int totalExpense,
-  required int net,
-}) {
-  final filterLabel =
-      selectedType == null ? 'all transactions' : 'filtered transactions';
-  return 'Timeline summary. Showing $visibleCount of $totalCount items for '
-      '$filterLabel. Income ${formatCurrency(totalIncome)}. Expense '
-      '${formatCurrency(totalExpense)}. Net ${formatCurrency(net)}.';
-}
-
-String _dayGroupSemanticLabel(DateTime date, int dayIncome, int dayExpense) {
-  final month = date.month.toString().padLeft(2, '0');
-  final day = date.day.toString().padLeft(2, '0');
-  return 'Transactions for ${date.year}-$month-$day. Income '
-      '${formatCurrency(dayIncome)}. Expense ${formatCurrency(dayExpense)}.';
-}
-
-String _transactionSemanticLabel(dynamic tx) {
-  final label = _primaryLabel(tx);
-  final amount = _formatAmount(tx.type as String, tx.amount as int);
-  final time = _timeLabel(tx.occurredAt as DateTime);
-  return 'Transaction. $label. Amount $amount. Time $time.';
-}
-
 String _typeLabel(String type) {
   switch (type) {
     case 'expense':
@@ -791,25 +693,22 @@ String _typeLabel(String type) {
   }
 }
 
-String _primaryLabel(dynamic tx) {
-  if ((tx.merchantName as String?)?.trim().isNotEmpty ?? false) {
-    return tx.merchantName as String;
+String _primaryLabel(Transaction tx) {
+  if (tx.merchantName?.trim().isNotEmpty ?? false) {
+    return tx.merchantName!;
   }
-  if ((tx.memo as String?)?.trim().isNotEmpty ?? false) {
-    return tx.memo as String;
+  if (tx.memo?.trim().isNotEmpty ?? false) {
+    return tx.memo!;
   }
-  return _typeLabel(tx.type as String);
+  return _typeLabel(tx.type);
 }
 
-String _secondaryLabel(dynamic tx) {
-  final type = _typeLabel(tx.type as String);
-  final memo = (tx.memo as String?)?.trim() ?? '';
-  final merchant = (tx.merchantName as String?)?.trim() ?? '';
-
-  if (memo.isNotEmpty && memo != merchant) {
-    return '$type · $memo';
-  }
-  return type;
+String? _secondaryLabel(Transaction tx) {
+  final type = _typeLabel(tx.type);
+  final title = _primaryLabel(tx).trim();
+  final memo = tx.memo?.trim() ?? '';
+  if (memo.isNotEmpty && memo != title) return '$type · $memo';
+  return title == type ? null : type;
 }
 
 String _formatAmount(String type, int amount) {

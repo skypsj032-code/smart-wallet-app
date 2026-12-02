@@ -6,7 +6,8 @@ import '../../../app/theme/app_colors.dart';
 import '../../../core/constants/app_spacing.dart';
 import '../../../core/platform/ocr_platform_support.dart';
 import '../../../shared/widgets/app_scaffold.dart';
-import '../../../shared/widgets/app_section.dart';
+import '../../../shared/widgets/glass_card.dart';
+import '../../../shared/widgets/transaction_amount_field.dart';
 import '../../transactions/application/quick_entry_exit_coordinator.dart';
 import '../../transactions/application/quick_entry_form_provider.dart';
 import '../../transactions/application/quick_entry_options_provider.dart';
@@ -29,6 +30,9 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
   bool _isContinuing = false;
   String? _lastHydratedKey;
   OcrDraftState? _reviewBaseline;
+  QuickEntryFormState? _returnedEntry;
+  (String?, bool)? _returnedReceipt;
+  ({String amount, String memo, String? categoryId})? _returnedPrefill;
 
   @override
   void initState() {
@@ -82,7 +86,7 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
               ),
               const Spacer(),
               FilledButton.icon(
-                onPressed: () => context.go('/quick-entry'),
+                onPressed: () => context.push('/quick-entry'),
                 icon: const Icon(Icons.keyboard_alt_outlined),
                 label: const Text('빠른 입력 열기'),
               ),
@@ -106,8 +110,9 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
     _syncControllersIfNeeded(draft);
 
     final parsedAmount = _sanitizeAmount(_amountController.text);
-    final hasMerchantOrText =
-        _storeNameController.text.trim().isNotEmpty || _rawTextController.text.trim().isNotEmpty;
+    final needsManualEntry = draft.status == OcrFlowStatus.failed ||
+        (_storeNameController.text.trim().isEmpty &&
+            _rawTextController.text.trim().isEmpty);
     final hasVisibleDraft = draft.hasImage ||
         draft.hasRawText ||
         draft.hasParsedStoreName ||
@@ -127,7 +132,7 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
               const _EmptyReviewState(),
               const Spacer(),
               FilledButton.icon(
-                onPressed: () => context.go('/ocr-capture'),
+                onPressed: _openCamera,
                 icon: const Icon(Icons.camera_alt_outlined),
                 label: const Text('영수증 촬영하기'),
               ),
@@ -147,265 +152,176 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
 
     return AppScaffold(
       title: '영수증 검토',
-      body: ListView(
-        padding: const EdgeInsets.all(AppSpacing.md),
+      body: Column(
         children: [
-          _ReviewBanner(
-            statusLabel: _statusLabel(draft.status),
-            body: _bannerMessage(draft, amountReady: parsedAmount != null),
-            isError: draft.errorMessage != null || draft.status == OcrFlowStatus.failed,
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: [
-              _MetaChip(
-                icon: Icons.document_scanner_outlined,
-                label: draft.hasRawText ? 'OCR 텍스트 있음' : 'OCR 텍스트 없음',
-              ),
-              _MetaChip(
-                icon: Icons.storefront_outlined,
-                label: draft.hasParsedStoreName ? '상호 인식됨' : '상호 확인 필요',
-              ),
-              _MetaChip(
-                icon: Icons.payments_outlined,
-                label: parsedAmount != null ? '금액 확인 필요' : '금액 입력 필요',
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          AppSection(
-            title: '검토 체크',
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.md),
-                child: Column(
-                  children: [
-                    _ChecklistRow(
-                      icon: parsedAmount != null ? Icons.check_circle : Icons.radio_button_unchecked,
-                      label: parsedAmount != null
-                          ? '빠른 입력에 쓸 금액이 준비되었습니다'
-                          : '계속하려면 최종 금액을 입력해 주세요',
-                      tone: parsedAmount != null ? _ChecklistTone.success : _ChecklistTone.warning,
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    _ChecklistRow(
-                      icon:
-                          hasMerchantOrText ? Icons.check_circle : Icons.radio_button_unchecked,
-                      label: hasMerchantOrText
-                          ? '상호명 또는 OCR 텍스트가 있습니다'
-                          : '상호명을 적거나 참고용 OCR 텍스트를 남겨 주세요',
-                      tone: hasMerchantOrText
-                          ? _ChecklistTone.success
-                          : _ChecklistTone.warning,
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    _ChecklistRow(
-                      icon: draft.hasImage ? Icons.check_circle : Icons.info_outline,
-                      label: draft.hasImage
-                          ? '촬영한 이미지가 남아 있어 OCR을 다시 돌릴 수 있습니다'
-                          : '저장된 이미지가 없어 다시 촬영해야 합니다',
-                      tone: draft.hasImage ? _ChecklistTone.normal : _ChecklistTone.warning,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          AppSection(
-            title: '수정한 초안',
-            action: _hasUnsavedChanges
-                ? Text(
-                    '수정한 내용',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          color: AppColors.expense,
-                        ),
-                  )
-                : null,
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.md),
-                child: Column(
-                  children: [
-                    TextField(
-                      controller: _storeNameController,
-                      enabled: !isBusy,
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(
-                        labelText: '상호명',
-                        hintText: '매장 이름 또는 상호명',
-                      ),
-                      onChanged: (_) => _markDirty(),
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    TextField(
-                      controller: _amountController,
-                      enabled: !isBusy,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: '금액',
-                        hintText: '예: 12800',
-                        helperText: parsedAmount == null
-                            ? '빠른 입력으로 넘기려면 올바른 금액이 필요합니다.'
-                            : '빠른 입력에 $parsedAmount원을 사용합니다.',
-                      ),
-                      onChanged: (_) => _markDirty(),
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    TextField(
-                      controller: _categoryController,
-                      enabled: !isBusy,
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(
-                        labelText: '예상 카테고리',
-                        hintText: '선택 사항',
-                      ),
-                      onChanged: (_) => _markDirty(),
-                    ),
-                    if (_hasUnsavedChanges) ...[
-                      const SizedBox(height: AppSpacing.md),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: isBusy
-                              ? null
-                              : _restoreReviewBaseline,
-                          icon: const Icon(Icons.undo_outlined),
-                          label: const Text('화면 수정 내용 되돌리기'),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          AppSection(
-            title: 'OCR 텍스트',
-            action: TextButton.icon(
-              onPressed: isBusy
-                  ? null
-                  : () async {
-                      if (!await _confirmDiscardChanges(
-                        title: '추천을 다시 만들까요?',
-                        body: '수정한 OCR 텍스트로 추천을 다시 만들어요. '
-                            '현재 상호명, 금액, 카테고리는 새 추천으로 바뀝니다.',
-                        confirmLabel: '추천 다시 만들기',
-                        force: draft.hasRawText || draft.hasParsedStoreName || draft.hasParsedAmount,
-                      )) {
-                        return;
-                      }
-                      if (!context.mounted) return;
-                      await ref
-                          .read(ocrCaptureProvider.notifier)
-                          .refreshSuggestionsFromRawText(_rawTextController.text);
-                      if (!context.mounted) return;
-                      _hydrateFromDraft(ref.read(ocrCaptureProvider));
-                    },
-              icon: const Icon(Icons.auto_fix_high_outlined),
-              label: const Text('추천 다시 만들기'),
-            ),
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.md),
-                child: TextField(
-                  controller: _rawTextController,
-                  enabled: !isBusy,
-                  minLines: 8,
-                  maxLines: 14,
-                  decoration: const InputDecoration(
-                    hintText: '추출한 OCR 텍스트가 여기에 표시됩니다. 내용을 고친 뒤 추천을 다시 만들 수 있습니다.',
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (_) => _markDirty(),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          AppSection(
-            title: '다른 작업',
-            child: Card(
-              child: Column(
-                children: [
-                  _SecondaryActionTile(
-                    icon: Icons.document_scanner_outlined,
-                    title: 'OCR 다시 실행',
-                    subtitle: '저장한 사진으로 초안을 다시 만듭니다.',
-                    enabled: draft.hasImage && !isBusy,
-                    onTap: () async {
-                      if (!await _confirmDiscardChanges(
-                        title: '저장된 사진으로 OCR을 다시 실행할까요?',
-                        body:
-                            '다시 실행하면 이 화면에서 수정한 내용이 새 초안으로 덮어써질 수 있습니다.',
-                        force: draft.hasRawText || draft.hasParsedStoreName || draft.hasParsedAmount,
-                      )) {
-                        return;
-                      }
-
-                      await ref.read(ocrCaptureProvider.notifier).retryFromCapturedImage();
-                      if (!context.mounted) return;
-                      _hydrateFromDraft(ref.read(ocrCaptureProvider));
-                    },
-                  ),
-                  const Divider(height: 1),
-                  _SecondaryActionTile(
-                    icon: Icons.keyboard_alt_outlined,
-                    title: '직접 입력으로 전환',
-                    subtitle: '현재 금액과 상호명을 가져가서 수동 입력 화면으로 이동합니다.',
-                    enabled: !isBusy,
-                    onTap: () => _continueToQuickEntry(includeReview: true),
-                  ),
-                  const Divider(height: 1),
-                  _SecondaryActionTile(
-                    icon: Icons.camera_alt_outlined,
-                    title: '촬영 화면으로 돌아가기',
-                    subtitle: '영수증을 다시 찍거나 다른 영수증을 선택합니다.',
-                    enabled: !isBusy,
-                    onTap: () async {
-                      try {
-                        await ref.read(ocrCaptureProvider.notifier).flushPendingWrites();
-                      } catch (_) {
-                        return;
-                      }
-                      if (!context.mounted) return;
-                      context.go('/ocr-capture');
-                    },
-                  ),
+          Expanded(
+            child: ListView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              children: [
+                if (draft.errorMessage case final message?) ...[
+                  _InlineError(
+                      message: switch (message) {
+                    'Enter a valid amount before continuing.' =>
+                      '결제 금액을 확인해 주세요.',
+                    'Provide either a merchant name or some OCR text to review.' =>
+                      '상호를 적거나 직접 입력해 주세요.',
+                    _ => message,
+                  }),
+                  const SizedBox(height: AppSpacing.sm),
                 ],
+                GlassCard(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Column(
+                    children: [
+                      TransactionAmountField(
+                        controller: _amountController,
+                        readOnly: isBusy,
+                        onChanged: (_) => _markDirty(),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      TextField(
+                        controller: _storeNameController,
+                        enabled: !isBusy,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(labelText: '상호'),
+                        onChanged: (_) => _markDirty(),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      TextField(
+                        controller: _categoryController,
+                        enabled: !isBusy,
+                        textInputAction: TextInputAction.done,
+                        decoration: const InputDecoration(labelText: '예상 카테고리'),
+                        onChanged: (_) => _markDirty(),
+                      ),
+                      if (_hasUnsavedChanges)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            onPressed: isBusy ? null : _restoreReviewBaseline,
+                            icon: const Icon(Icons.undo_outlined),
+                            label: const Text('수정 되돌리기'),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                if (needsManualEntry)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: isBusy
+                          ? null
+                          : () => _continueToQuickEntry(includeReview: true),
+                      child: const Text('직접 입력'),
+                    ),
+                  ),
+                ExpansionTile(
+                  title: const Text('인식 원문과 다시 찍기'),
+                  children: [
+                    TextField(
+                      controller: _rawTextController,
+                      enabled: !isBusy,
+                      minLines: 3,
+                      maxLines: 8,
+                      decoration: const InputDecoration(labelText: '인식 원문'),
+                      onChanged: (_) => _markDirty(),
+                    ),
+                    ListTile(
+                      title: const Text('추천 다시 만들기'),
+                      enabled: !isBusy,
+                      onTap: () async {
+                        if (!await _confirmDiscardChanges(
+                              title: '추천을 다시 만들까요?',
+                              body: '현재 상호, 금액, 카테고리는 새 추천으로 바뀝니다.',
+                              confirmLabel: '추천 다시 만들기',
+                              force: draft.hasRawText ||
+                                  draft.hasParsedStoreName ||
+                                  draft.hasParsedAmount,
+                            ) ||
+                            !context.mounted) return;
+                        await ref
+                            .read(ocrCaptureProvider.notifier)
+                            .refreshSuggestionsFromRawText(
+                                _rawTextController.text);
+                        if (context.mounted)
+                          _hydrateFromDraft(ref.read(ocrCaptureProvider));
+                      },
+                    ),
+                    ListTile(
+                      title: const Text('OCR 다시 실행'),
+                      enabled: draft.hasImage && !isBusy,
+                      onTap: () async {
+                        if (!await _confirmDiscardChanges(
+                              title: '저장된 사진으로 OCR을 다시 실행할까요?',
+                              body: '수정한 내용이 새 초안으로 바뀔 수 있어요.',
+                              force: draft.hasRawText ||
+                                  draft.hasParsedStoreName ||
+                                  draft.hasParsedAmount,
+                            ) ||
+                            !context.mounted) return;
+                        await ref
+                            .read(ocrCaptureProvider.notifier)
+                            .retryFromCapturedImage();
+                        if (context.mounted)
+                          _hydrateFromDraft(ref.read(ocrCaptureProvider));
+                      },
+                    ),
+                    ListTile(
+                      title: const Text('촬영 화면으로 돌아가기'),
+                      enabled: !isBusy,
+                      onTap: () async {
+                        try {
+                          await ref
+                              .read(ocrCaptureProvider.notifier)
+                              .flushPendingWrites();
+                        } catch (_) {
+                          return;
+                        }
+                        if (context.mounted) _openCamera();
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: isBusy
+                    ? null
+                    : () => _continueToQuickEntry(
+                        includeReview: true, validate: true),
+                style: FilledButton.styleFrom(
+                  disabledBackgroundColor: _isContinuing
+                      ? Theme.of(context).colorScheme.primaryContainer
+                      : null,
+                ),
+                icon: const Icon(Icons.arrow_forward_outlined),
+                label: Text(_isContinuing
+                    ? '저장 중…'
+                    : parsedAmount == null
+                        ? '금액 확인하기'
+                        : '거래 입력 계속하기'),
               ),
             ),
           ),
-          if (draft.errorMessage != null) ...[
-            const SizedBox(height: AppSpacing.lg),
-            _InlineError(message: draft.errorMessage!),
-          ],
-          const SizedBox(height: AppSpacing.lg),
-          FilledButton.icon(
-            onPressed: isBusy
-                ? null
-                : () => _continueToQuickEntry(includeReview: true, validate: true),
-            icon: const Icon(Icons.arrow_forward_outlined),
-            label: Text(
-              _primaryActionLabel(
-                hasAmount: parsedAmount != null,
-                hasUnsavedChanges: _hasUnsavedChanges,
-              ),
-            ),
-          ),
-          if (parsedAmount == null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              '빠른 입력으로 바로 넘기려면 먼저 금액을 채워 주세요.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
         ],
       ),
     );
+  }
+
+  void _openCamera() {
+    final router = GoRouter.of(context);
+    if (router.canPop()) {
+      router.pushReplacement('/ocr-capture');
+    } else {
+      router.go('/ocr-capture');
+    }
   }
 
   Future<void> _continueToQuickEntry({
@@ -414,8 +330,8 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
   }) async {
     if (_isContinuing) return;
     final router = GoRouter.of(context);
-    final startingLocation = router.routeInformationProvider.value.uri;
-    bool stillHere() => mounted && router.routeInformationProvider.value.uri == startingLocation;
+    final reviewRoute = ModalRoute.of(context);
+    bool stillHere() => mounted && reviewRoute?.isCurrent == true;
     setState(() => _isContinuing = true);
     try {
       String? categoryId;
@@ -424,9 +340,10 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
         if (validate) {
           final previousCategory = ref.read(ocrCaptureProvider).categoryGuess;
           final editedCategory = _categoryController.text.trim();
-          final categoryToSave = editedCategory == _categoryIdToLabel(previousCategory)
-              ? previousCategory ?? ''
-              : editedCategory;
+          final categoryToSave =
+              editedCategory == _categoryIdToLabel(previousCategory)
+                  ? previousCategory ?? ''
+                  : editedCategory;
           final saved = await controller.saveReviewEdits(
             rawText: _rawTextController.text,
             storeName: _storeNameController.text,
@@ -438,12 +355,14 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
           if (!saved) return;
           List<QuickEntryCategoryOption> categories;
           try {
-            categories = await ref.read(quickEntryCategoriesProvider('expense').future);
+            categories =
+                await ref.read(quickEntryCategoriesProvider('expense').future);
           } catch (_) {
             categories = const [];
           }
           if (!stillHere()) return;
-          categoryId = _resolveCategoryId(ref.read(ocrCaptureProvider).categoryGuess, categories);
+          categoryId = _resolveCategoryId(
+              ref.read(ocrCaptureProvider).categoryGuess, categories);
         } else {
           await controller.flushPendingWrites();
           if (!stillHere()) return;
@@ -457,22 +376,66 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
         return;
       }
       final previousForm = ref.read(quickEntryFormProvider);
-      if (!await _confirmQuickEntryReplacement(previousForm) || !stillHere()) return;
-      if (ref.read(quickEntrySubmitStateProvider) ||
-          !identical(previousForm, ref.read(quickEntryFormProvider))) return;
-
+      final draft = ref.read(ocrCaptureProvider);
+      final receipt = (draft.localId, includeReview);
+      final merchant = draft.storeName?.trim() ?? '';
+      final prefill = includeReview
+          ? (
+              amount: _sanitizeAmount(_amountController.text) ?? '',
+              memo: merchant.isNotEmpty ? merchant : '수동 영수증 입력',
+              categoryId: categoryId,
+            )
+          : null;
+      // ponytail: Only reapply fields changed in this review. Other edits
+      // made in the transaction form stay with that form.
+      final resume = _returnedReceipt == receipt &&
+          identical(previousForm, _returnedEntry);
       final quickEntry = ref.read(quickEntryFormProvider.notifier);
-      quickEntry.reset();
-      quickEntry.setType(TransactionEntryType.expense);
-      if (includeReview) {
-        final latestDraft = ref.read(ocrCaptureProvider);
-        quickEntry.setAmount(_sanitizeAmount(_amountController.text) ?? '');
-        quickEntry.setMemo(latestDraft.storeName?.trim().isNotEmpty == true
-            ? latestDraft.storeName!.trim()
-            : '수동 영수증 입력');
-        if (categoryId != null) quickEntry.setCategory(categoryId);
+      if (!resume) {
+        if (!await _confirmQuickEntryReplacement(previousForm) ||
+            !stillHere()) {
+          return;
+        }
+        if (ref.read(quickEntrySubmitStateProvider) ||
+            !identical(previousForm, ref.read(quickEntryFormProvider))) {
+          return;
+        }
+
+        quickEntry.reset();
+        if (draft.localId case final draftId?) {
+          quickEntry.setReceiptOrigin(draftId);
+        }
       }
-      router.go('/quick-entry');
+      if (prefill != null) {
+        final previous = resume ? _returnedPrefill : null;
+        if (prefill.amount != previous?.amount) {
+          quickEntry.setAmount(prefill.amount);
+        }
+        if (prefill.memo != previous?.memo) {
+          quickEntry.setMemo(prefill.memo);
+        }
+        if (prefill.categoryId != previous?.categoryId &&
+            ref.read(quickEntryFormProvider).type ==
+                TransactionEntryType.expense) {
+          quickEntry.setCategory(prefill.categoryId);
+        }
+      }
+      final saved = await router.push<bool>('/quick-entry');
+      if (!stillHere()) return;
+      if (saved == true) {
+        _returnedEntry = null;
+        _returnedReceipt = null;
+        _returnedPrefill = null;
+        if (router.canPop()) {
+          router.pop();
+        } else {
+          router.go('/tools');
+        }
+      } else {
+        _returnedEntry = ref.read(quickEntryFormProvider);
+        _returnedReceipt = receipt;
+        _returnedPrefill = prefill;
+      }
     } catch (_) {
       if (stillHere()) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -496,7 +459,8 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
         draft.fromAccountId != null ||
         draft.toAccountId != null ||
         draft.categoryId != null ||
-        draft.notificationHistoryId != null;
+        draft.notificationHistoryId != null ||
+        draft.ocrDraftId != null;
     if (!hasDraft) return true;
     return await showDialog<bool>(
           context: context,
@@ -544,7 +508,8 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
   void _hydrateFromDraft(OcrDraftState draft) {
     _replaceControllerText(_rawTextController, draft.rawText);
     _replaceControllerText(_storeNameController, draft.storeName ?? '');
-    _replaceControllerText(_amountController, draft.amountText ?? draft.amount?.toString() ?? '');
+    _replaceControllerText(
+        _amountController, draft.amountText ?? draft.amount?.toString() ?? '');
     // 카테고리 ID를 한국어 레이블로 변환해서 표시
     final categoryLabel = _categoryIdToLabel(draft.categoryGuess);
     _replaceControllerText(_categoryController, categoryLabel);
@@ -596,21 +561,6 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
           categoryGuess: baseline.categoryGuess ?? '',
         );
     setState(() => _hydrateFromDraft(ref.read(ocrCaptureProvider)));
-  }
-
-  String _primaryActionLabel({
-    required bool hasAmount,
-    required bool hasUnsavedChanges,
-  }) {
-    if (!hasAmount) {
-      return '검토 내용 저장';
-    }
-
-    if (hasUnsavedChanges) {
-      return '저장 후 빠른 입력으로 이동';
-    }
-
-    return '빠른 입력으로 이동';
   }
 
   Future<bool> _confirmDiscardChanges({
@@ -679,49 +629,14 @@ class _OcrReviewScreenState extends ConsumerState<OcrReviewScreen> {
   ) {
     final value = candidate?.trim();
     if (value == null || value.isEmpty) return null;
-    final expenseCategories = categories.where((category) => category.type == 'expense');
+    final expenseCategories =
+        categories.where((category) => category.type == 'expense');
     for (final category in expenseCategories) {
       if (category.id == value) return category.id;
     }
-    final matches = expenseCategories.where((category) => category.name == value).toList();
+    final matches =
+        expenseCategories.where((category) => category.name == value).toList();
     return matches.length == 1 ? matches.single.id : null;
-  }
-
-  String _statusLabel(OcrFlowStatus status) {
-    switch (status) {
-      case OcrFlowStatus.idle:
-        return '초안이 아직 없습니다';
-      case OcrFlowStatus.capturing:
-        return '촬영 또는 OCR 진행 중';
-      case OcrFlowStatus.extracted:
-        return '텍스트 추출 완료';
-      case OcrFlowStatus.parsed:
-        return '추천 초안 다시 만드는 중';
-      case OcrFlowStatus.reviewRequired:
-        return '검토가 필요합니다';
-      case OcrFlowStatus.failed:
-        return 'OCR 처리 실패';
-    }
-  }
-
-  String _bannerMessage(OcrDraftState draft, {required bool amountReady}) {
-    if (draft.status == OcrFlowStatus.idle) {
-      return '아직 촬영한 영수증이 없습니다. 먼저 영수증을 찍거나, OCR 없이 바로 직접 입력할 수 있습니다.';
-    }
-
-    if (draft.status == OcrFlowStatus.failed && !draft.hasRawText) {
-      return '추출된 텍스트가 없어 초안을 만들지 못했습니다. 다시 촬영하거나 직접 입력으로 전환해 주세요.';
-    }
-
-    if (draft.errorMessage != null) {
-      return '초안이 일부만 만들어졌습니다. 아래 항목을 직접 고치거나 OCR 텍스트를 수정한 뒤 추천을 다시 만들어 주세요.';
-    }
-
-    if (!amountReady) {
-      return '금액을 꼭 다시 확인해 주세요. 금액이 비어 있으면 빠른 입력으로 넘어갈 수 없습니다.';
-    }
-
-    return '상호명, 금액, 카테고리, OCR 원문을 확인한 뒤 계속 진행하세요.';
   }
 
   String? _sanitizeAmount(String rawValue) {
@@ -765,160 +680,6 @@ class _EmptyReviewState extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-enum _ChecklistTone {
-  normal,
-  success,
-  warning,
-}
-
-class _ChecklistRow extends StatelessWidget {
-  const _ChecklistRow({
-    required this.icon,
-    required this.label,
-    required this.tone,
-  });
-
-  final IconData icon;
-  final String label;
-  final _ChecklistTone tone;
-
-  @override
-  Widget build(BuildContext context) {
-    final iconColor = switch (tone) {
-      _ChecklistTone.success => Colors.green.shade700,
-      _ChecklistTone.warning => Colors.orange.shade800,
-      _ChecklistTone.normal => Colors.black.withValues(alpha: 0.70),
-    };
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, color: iconColor, size: 18),
-        const SizedBox(width: AppSpacing.sm),
-        Expanded(child: Text(label)),
-      ],
-    );
-  }
-}
-
-class _ReviewBanner extends StatelessWidget {
-  const _ReviewBanner({
-    required this.statusLabel,
-    required this.body,
-    required this.isError,
-  });
-
-  final String statusLabel;
-  final String body;
-  final bool isError;
-
-  @override
-  Widget build(BuildContext context) {
-    final background = isError
-        ? AppColors.expense.withValues(alpha: 0.08)
-        : AppColors.primary.withValues(alpha: 0.08);
-    final iconColor = isError ? AppColors.expense : AppColors.primary;
-
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(
-            isError ? Icons.error_outline : Icons.fact_check_outlined,
-            color: iconColor,
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  statusLabel,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: AppSpacing.xs),
-                Text(body),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MetaChip extends StatelessWidget {
-  const _MetaChip({
-    required this.icon,
-    required this.label,
-  });
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.sm,
-        vertical: AppSpacing.sm,
-      ),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.04),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16),
-          const SizedBox(width: AppSpacing.xs),
-          Text(label),
-        ],
-      ),
-    );
-  }
-}
-
-class _SecondaryActionTile extends StatelessWidget {
-  const _SecondaryActionTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      enabled: enabled,
-      onTap: enabled ? onTap : null,
-      contentPadding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.md,
-        vertical: AppSpacing.xs,
-      ),
-      leading: Icon(icon),
-      title: Text(title),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 4),
-        child: Text(subtitle),
-      ),
-      trailing: const Icon(Icons.chevron_right_rounded),
     );
   }
 }

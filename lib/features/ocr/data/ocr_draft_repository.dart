@@ -6,8 +6,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/database/providers/database_providers.dart';
 
+const discardedOcrDraftStatus = 'discarded';
+
 class OcrDraftMissingException implements Exception {
   const OcrDraftMissingException();
+}
+
+class OcrDraftUnavailableError extends StateError {
+  OcrDraftUnavailableError() : super('This receipt draft is no longer active');
 }
 
 // Older schemas have no column for a partially typed amount. Keep the text
@@ -95,7 +101,8 @@ class OcrDraftRepository {
     String? errorMessage,
   }) async {
     final updated = await (_database.update(_database.ocrDrafts)
-          ..where((tbl) => tbl.localId.equals(localId)))
+          ..where((tbl) => tbl.localId.equals(localId) &
+              tbl.ocrStatus.equals(discardedOcrDraftStatus).not()))
         .write(
       OcrDraftsCompanion(
         ocrStatus: Value(status),
@@ -110,6 +117,18 @@ class OcrDraftRepository {
       ),
     );
     if (updated != 1) throw const OcrDraftMissingException();
+  }
+
+  Future<void> consumeDraft(String localId) async {
+    final claimed = await (_database.update(_database.ocrDrafts)
+          ..where((draft) => draft.localId.equals(localId) &
+              draft.ocrStatus.equals(discardedOcrDraftStatus).not()))
+        .write(OcrDraftsCompanion(
+          ocrStatus: const Value(discardedOcrDraftStatus),
+          sourceImagePath: const Value(null),
+          lastModifiedAt: Value(DateTime.now()),
+        ));
+    if (claimed != 1) throw OcrDraftUnavailableError();
   }
 
   Stream<OcrDraft?> watchLatestDraft() {

@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../../../core/database/app_database.dart';
 import '../../../core/database/providers/database_providers.dart';
 import '../../notifications/application/notification_merchant.dart';
+import '../../ocr/data/ocr_draft_repository.dart';
 import '../application/quick_entry_form_provider.dart';
 import 'transaction_repository_interface.dart';
 
@@ -44,6 +45,11 @@ class TransactionRepository implements ITransactionRepository {
 
     final txId = 'tx_${_uuid.v4()}';
     await _database.transaction(() async {
+      // Claim the receipt in the same write as the transaction. If the insert
+      // fails, the draft stays open for retry.
+      if (form.ocrDraftId case final draftId?) {
+        await OcrDraftRepository(_database).consumeDraft(draftId);
+      }
       final historyId = form.notificationHistoryId;
       NotificationHistory? history;
       if (historyId != null) {

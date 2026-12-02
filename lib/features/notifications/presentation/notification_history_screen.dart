@@ -53,14 +53,19 @@ class NotificationHistoryScreen extends ConsumerWidget {
         error: (_, __) => const Center(child: Text('알림 이력을 불러오지 못했어요.')),
         data: (items) {
           final ordered = [...items]..sort((a, b) {
-              final rankComparison = _statusRank(a.status).compareTo(_statusRank(b.status));
+              final rankComparison =
+                  _statusRank(a.status).compareTo(_statusRank(b.status));
               return rankComparison != 0
                   ? rankComparison
                   : b.detectedAt.compareTo(a.detectedAt);
             });
-          final pendingCount = items.where((item) => item.status == 'pending').length;
+          final pendingCount =
+              items.where((item) => item.status == 'pending').length;
           if (items.isEmpty && droppedCount == 0 && !captureError) {
-            return const _EmptyHistoryView();
+            final enabled = ref.watch(notificationListenerEnabledProvider);
+            final allowed = ref.watch(notificationPermissionGrantedProvider);
+            return _EmptyHistoryView(
+                needsSetup: !enabled || allowed.valueOrNull == false);
           }
           return ListView.builder(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
@@ -107,10 +112,12 @@ class NotificationHistoryScreen extends ConsumerWidget {
                 padding: const EdgeInsets.only(bottom: AppSpacing.xs),
                 child: _HistoryTile(
                   item: item,
-                  onTap: () => openNotificationHistoryItem(context, ref, item.id),
-                  onToggleIgnored: item.status == 'pending' || item.status == 'ignored'
-                      ? () => _toggleIgnored(context, ref, item)
-                      : null,
+                  onTap: () =>
+                      openNotificationHistoryItem(context, ref, item.id),
+                  onToggleIgnored:
+                      item.status == 'pending' || item.status == 'ignored'
+                          ? () => _toggleIgnored(context, ref, item)
+                          : null,
                 ),
               );
             },
@@ -153,9 +160,11 @@ Future<NotificationHistory?> _currentHistory(AppDatabase db, int id) =>
 String _merchantKey(String? merchant) =>
     (merchant ?? '').trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
 
-Future<bool> _hasSimilarRecordedPayment(AppDatabase db, NotificationHistory item) async {
+Future<bool> _hasSimilarRecordedPayment(
+    AppDatabase db, NotificationHistory item) async {
   final merchantKey = _merchantKey(item.merchant);
-  if (item.amount <= 0 || merchantKey.length < 2 ||
+  if (item.amount <= 0 ||
+      merchantKey.length < 2 ||
       (item.type != 'expense' && item.type != 'income')) {
     return false;
   }
@@ -169,7 +178,8 @@ Future<bool> _hasSimilarRecordedPayment(AppDatabase db, NotificationHistory item
             h.detectedAt.isBiggerOrEqualValue(begin) &
             h.detectedAt.isSmallerOrEqualValue(end)))
       .get();
-  if (rows.any((row) => row.id != item.id && _merchantKey(row.merchant) == merchantKey)) {
+  if (rows.any((row) =>
+      row.id != item.id && _merchantKey(row.merchant) == merchantKey)) {
     return true;
   }
 
@@ -215,30 +225,6 @@ Future<bool> _confirmNotice(
       false;
 }
 
-/// Don't silently replace an unfinished new entry or an existing edit.
-Future<bool> confirmReplacingQuickEntryDraft(BuildContext context, WidgetRef ref) async {
-  if (ref.read(quickEntrySubmitStateProvider)) return false;
-  final draft = ref.read(quickEntryFormProvider);
-  if (draft.editingId != null) {
-    return ref.read(quickEntryExitCoordinatorProvider).confirmExit();
-  }
-  final hasDraft = draft.amount.trim().isNotEmpty || draft.memo.trim().isNotEmpty ||
-      draft.occurredAt != null || draft.type != TransactionEntryType.expense ||
-      draft.accountId != null || draft.fromAccountId != null ||
-      draft.toAccountId != null || draft.categoryId != null ||
-      draft.notificationHistoryId != null;
-  if (!hasDraft) return true;
-  final confirmed = await _confirmNotice(
-    context,
-    title: '작성 중인 내용을 버리고 알림을 열까요?',
-    message: '지금 작성 중인 거래 내용은 저장되지 않아요.',
-    continueLabel: '알림 열기',
-  );
-  return confirmed && context.mounted &&
-      !ref.read(quickEntrySubmitStateProvider) &&
-      identical(draft, ref.read(quickEntryFormProvider));
-}
-
 /// Opens the same durable candidate from either the list or the transient banner.
 /// The final status check prevents a stale banner from reopening a saved item.
 Future<bool> openNotificationHistoryItem(
@@ -249,11 +235,13 @@ Future<bool> openNotificationHistoryItem(
     final startingLocation = router.routeInformationProvider.value.uri;
     final previous = _openingHistoryIds[historyId];
     final previousContext = previous?.context.target;
-    if (previousContext != null && previousContext.mounted &&
+    if (previousContext != null &&
+        previousContext.mounted &&
         previous!.location == startingLocation) return false;
     opening = _HistoryOpening(context, startingLocation);
     _openingHistoryIds[historyId] = opening;
-    bool stillHere() => context.mounted &&
+    bool stillHere() =>
+        context.mounted &&
         router.routeInformationProvider.value.uri == startingLocation;
     if (ref.read(quickEntrySubmitStateProvider)) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -328,12 +316,15 @@ Future<bool> openNotificationHistoryItem(
     final snapshot = ref.read(quickEntryFormProvider);
     final type = item.type == 'income' ? 'income' : 'expense';
     final category = item.type == 'expense' || item.type == 'income'
-        ? await findNotificationCategory(db, item.merchant, type, item.suggestedCategory)
+        ? await findNotificationCategory(
+            db, item.merchant, type, item.suggestedCategory)
         : null;
-    if (!stillHere() || ref.read(quickEntrySubmitStateProvider) ||
+    if (!stillHere() ||
+        ref.read(quickEntrySubmitStateProvider) ||
         !identical(snapshot, ref.read(quickEntryFormProvider))) return false;
     final latest = await _currentHistory(db, historyId);
-    if (!stillHere() || ref.read(quickEntrySubmitStateProvider) ||
+    if (!stillHere() ||
+        ref.read(quickEntrySubmitStateProvider) ||
         !identical(snapshot, ref.read(quickEntryFormProvider))) return false;
     if (latest == null || latest.status != item.status) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -342,14 +333,18 @@ Future<bool> openNotificationHistoryItem(
       return false;
     }
 
-    final alreadyEditingPage = GoRouterState.of(context).uri.path == '/quick-entry';
+    final alreadyEditingPage =
+        GoRouterState.of(context).uri.path == '/quick-entry';
     final notifier = ref.read(quickEntryFormProvider.notifier);
     notifier.reset();
-    notifier.setType(type == 'income' ? TransactionEntryType.income : TransactionEntryType.expense);
+    notifier.setType(type == 'income'
+        ? TransactionEntryType.income
+        : TransactionEntryType.expense);
     notifier.setAmount(item.amount > 0 ? item.amount.toString() : '');
     notifier.setOccurredAt(item.detectedAt);
     notifier.setNotificationOrigin(item.id, item.merchant);
-    if (item.merchant?.trim().isNotEmpty == true) notifier.setMemo(item.merchant!.trim());
+    if (item.merchant?.trim().isNotEmpty == true)
+      notifier.setMemo(item.merchant!.trim());
     if (category != null) notifier.setCategory(category);
     if (!alreadyEditingPage) context.push('/quick-entry');
     return true;
@@ -369,20 +364,27 @@ Future<bool> openNotificationHistoryItem(
 }
 
 class _EmptyHistoryView extends StatelessWidget {
-  const _EmptyHistoryView();
+  const _EmptyHistoryView({required this.needsSetup});
+
+  final bool needsSetup;
 
   @override
   Widget build(BuildContext context) {
-    return const AppEmptyState(
+    return AppEmptyState(
       icon: Icons.notifications_none_rounded,
-      title: '확인할 알림이 없어요',
-      subtitle: '카드·은행 알림이 감지되면\n이곳에서 확인할 수 있어요.',
+      title: needsSetup ? '결제 알림 감지가 꺼져 있어요' : '확인할 알림이 없어요',
+      action: needsSetup
+          ? TextButton(
+              onPressed: () => context.go('/settings'),
+              child: const Text('알림 설정 열기'))
+          : null,
     );
   }
 }
 
 class _HistoryTile extends StatelessWidget {
-  const _HistoryTile({required this.item, required this.onTap, this.onToggleIgnored});
+  const _HistoryTile(
+      {required this.item, required this.onTap, this.onToggleIgnored});
 
   final NotificationHistory item;
   final VoidCallback onTap;
@@ -419,19 +421,29 @@ class _HistoryTile extends StatelessWidget {
                     padding: const EdgeInsets.all(AppSpacing.sm),
                     child: Row(
                       children: [
-                        Icon(knownType
-                            ? (isExpense ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded)
-                            : Icons.help_outline_rounded, color: color),
+                        Icon(
+                            knownType
+                                ? (isExpense
+                                    ? Icons.arrow_upward_rounded
+                                    : Icons.arrow_downward_rounded)
+                                : Icons.help_outline_rounded,
+                            color: color),
                         const SizedBox(width: AppSpacing.sm),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(item.merchant?.isNotEmpty == true ? item.merchant! : '카드·은행 알림',
-                                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
+                              Text(
+                                  item.merchant?.isNotEmpty == true
+                                      ? item.merchant!
+                                      : '카드·은행 알림',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleSmall
+                                      ?.copyWith(fontWeight: FontWeight.w700)),
                               const SizedBox(height: 2),
-                              Text('$date · $status', style: theme.textTheme.labelSmall),
+                              Text('$date · $status',
+                                  style: theme.textTheme.labelSmall),
                             ],
                           ),
                         ),
@@ -444,7 +456,8 @@ class _HistoryTile extends StatelessWidget {
                                     ? '$sign${formatCurrency(item.amount)}'
                                     : formatCurrency(item.amount),
                             textAlign: TextAlign.right,
-                            style: theme.textTheme.titleSmall?.copyWith(color: color, fontWeight: FontWeight.w700),
+                            style: theme.textTheme.titleSmall?.copyWith(
+                                color: color, fontWeight: FontWeight.w700),
                           ),
                         ),
                       ],
@@ -458,7 +471,9 @@ class _HistoryTile extends StatelessWidget {
             IconButton(
               tooltip: item.status == 'ignored' ? '다시 확인하기' : '이 알림 제외',
               onPressed: onToggleIgnored,
-              icon: Icon(item.status == 'ignored' ? Icons.undo_rounded : Icons.remove_circle_outline_rounded),
+              icon: Icon(item.status == 'ignored'
+                  ? Icons.undo_rounded
+                  : Icons.remove_circle_outline_rounded),
             ),
         ],
       ),
@@ -475,16 +490,24 @@ String _statusLabel(String status) => switch (status) {
     };
 
 String notificationHistorySemanticLabel(NotificationHistory item) {
-  final typeLabel = item.type == 'income' ? 'income' : item.type == 'expense' ? 'expense' : 'unknown type';
+  final typeLabel = item.type == 'income'
+      ? 'income'
+      : item.type == 'expense'
+          ? 'expense'
+          : 'unknown type';
   final parts = <String>[
     'Notification history item',
     typeLabel,
-    item.amount > 0 ? '${formatCurrency(item.amount)} won' : 'amount needs review',
+    item.amount > 0
+        ? '${formatCurrency(item.amount)} won'
+        : 'amount needs review',
     _statusLabel(item.status),
   ];
   if (item.merchant case final merchant?) parts.add('merchant $merchant');
-  if (item.suggestedCategory case final suggestedCategory?) parts.add('suggested category $suggestedCategory');
-  if (item.status == 'recorded') return '${parts.join(', ')}, already recorded.';
+  if (item.suggestedCategory case final suggestedCategory?)
+    parts.add('suggested category $suggestedCategory');
+  if (item.status == 'recorded')
+    return '${parts.join(', ')}, already recorded.';
   if (item.status == 'ignored') return '${parts.join(', ')}, ignored.';
   return '${parts.join(', ')}, double tap to open quick entry.';
 }

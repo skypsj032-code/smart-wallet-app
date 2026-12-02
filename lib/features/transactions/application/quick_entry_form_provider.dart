@@ -23,6 +23,7 @@ class QuickEntryFormState {
     this.editingId,
     this.notificationHistoryId,
     this.notificationMerchant,
+    this.ocrDraftId,
   });
 
   final TransactionEntryType type;
@@ -37,9 +38,12 @@ class QuickEntryFormState {
   /// 알림에서 시작한 입력만 원본 후보와 연결한다.
   final int? notificationHistoryId;
   final String? notificationMerchant;
+  final String? ocrDraftId;
+
+  bool get hasPositiveAmount => (int.tryParse(amount.trim()) ?? 0) > 0;
 
   bool get canSubmit {
-    if (amount.trim().isEmpty) {
+    if (!hasPositiveAmount) {
       return false;
     }
 
@@ -79,6 +83,7 @@ class QuickEntryFormState {
     Object? editingId = _quickEntryUnset,
     Object? notificationHistoryId = _quickEntryUnset,
     Object? notificationMerchant = _quickEntryUnset,
+    Object? ocrDraftId = _quickEntryUnset,
   }) {
     return QuickEntryFormState(
       type: type ?? this.type,
@@ -100,6 +105,9 @@ class QuickEntryFormState {
           ? this.notificationHistoryId : notificationHistoryId as int?,
       notificationMerchant: identical(notificationMerchant, _quickEntryUnset)
           ? this.notificationMerchant : notificationMerchant as String?,
+      ocrDraftId: identical(ocrDraftId, _quickEntryUnset)
+          ? this.ocrDraftId
+          : ocrDraftId as String?,
     );
   }
 }
@@ -130,6 +138,7 @@ class QuickEntryFormController extends AutoDisposeNotifier<QuickEntryFormState> 
       editingId: state.editingId,
       notificationHistoryId: state.notificationHistoryId,
       notificationMerchant: state.notificationMerchant,
+      ocrDraftId: state.ocrDraftId,
     );
   }
 
@@ -174,6 +183,11 @@ class QuickEntryFormController extends AutoDisposeNotifier<QuickEntryFormState> 
       notificationHistoryId: historyId,
       notificationMerchant: merchant,
     );
+  }
+
+  void setReceiptOrigin(String draftId) {
+    if (_isSubmitting) return;
+    state = state.copyWith(ocrDraftId: draftId);
   }
 
   void setEditingId(String? editingId) {
@@ -241,6 +255,12 @@ class QuickEntryFormController extends AutoDisposeNotifier<QuickEntryFormState> 
     return true;
   }
 
+  void detachReceiptIfCurrent(QuickEntryFormState submitted) {
+    if (identical(state, submitted)) {
+      state = state.copyWith(ocrDraftId: null);
+    }
+  }
+
   bool get _isSubmitting => ref.read(quickEntrySubmitStateProvider);
 
   /// Keep a failed new entry available if the editor was covered by the lock.
@@ -277,6 +297,7 @@ class QuickEntryFormController extends AutoDisposeNotifier<QuickEntryFormState> 
       case 'income':
         return TransactionEntryType.income;
       case 'transfer':
+      case 'transfer_reserved':
         return TransactionEntryType.transfer;
       case 'expense':
       default:

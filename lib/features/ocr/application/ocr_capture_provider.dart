@@ -116,7 +116,7 @@ class OcrCaptureController extends AutoDisposeNotifier<OcrDraftState> {
       try {
         final saved = await ref.read(ocrDraftRepositoryProvider).watchLatestDraft().first;
         if (_disposed || _editRevision != restoreRevision ||
-            saved == null || saved.ocrStatus == 'discarded') return;
+            saved == null || saved.ocrStatus == discardedOcrDraftStatus) return;
         final storedPath = saved.sourceImagePath;
         String? safePath;
         if (storedPath != null) {
@@ -473,13 +473,16 @@ class OcrCaptureController extends AutoDisposeNotifier<OcrDraftState> {
 
   Future<void> reset() async {
     await waitForRestoration();
-    final previousImagePath = _trackedImagePath ?? state.imagePath;
+    if (_disposed) return;
     final previousStatus = state.status;
     state = state.copyWith(status: OcrFlowStatus.capturing);
     try {
       await flushPendingWrites();
       if (state.localId != null || _storedDraftId != null) {
-        await _persistState(status: previousStatus, storedStatus: 'discarded');
+        await _persistState(
+          status: previousStatus,
+          storedStatus: discardedOcrDraftStatus,
+        );
       }
     } catch (_) {
       if (!_disposed) {
@@ -490,12 +493,22 @@ class OcrCaptureController extends AutoDisposeNotifier<OcrDraftState> {
       }
       return;
     }
+    await _clearDraft();
+  }
+
+  void clearRecordedDraft(String localId) {
+    if (_disposed || state.localId != localId) return;
+    unawaited(_clearDraft());
+  }
+
+  Future<void> _clearDraft() async {
+    final previousImagePath = _trackedImagePath ?? state.imagePath;
     _trackedImagePath = null;
     _storedDraftId = null;
     state = const OcrDraftState();
-    await _deleteCapturedImage(previousImagePath);
     _releaseDraft?.call();
     _releaseDraft = null;
+    await _deleteCapturedImage(previousImagePath);
   }
 
   Future<void> _persistState({

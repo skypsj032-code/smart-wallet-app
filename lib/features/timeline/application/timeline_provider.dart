@@ -9,21 +9,25 @@ class TimelineSnapshot {
   const TimelineSnapshot({
     required this.items,
     required this.totalCount,
+    required this.totalIncome,
+    required this.totalExpense,
   });
 
   final List<Transaction> items;
   final int totalCount;
+  final int totalIncome;
+  final int totalExpense;
 
   bool get hasMore => items.length < totalCount;
 }
 
 final timelinePageSizeProvider = Provider<int>((ref) => 50);
 
-final timelineSelectedTypeProvider = StateProvider.autoDispose<String?>(
+final timelineSelectedTypeProvider = StateProvider<String?>(
   (ref) => null,
 );
 
-final timelineVisibleLimitProvider = StateProvider.autoDispose<int>((ref) {
+final timelineVisibleLimitProvider = StateProvider<int>((ref) {
   return ref.watch(timelinePageSizeProvider);
 });
 
@@ -35,9 +39,13 @@ final timelineTransactionsProvider =
 
   return _combineLatest(
     database.watchTimelineTransactions(limit: limit, typeFilter: selectedType),
-    database.watchTimelineTransactionCount(typeFilter: selectedType),
-    (items, totalCount) =>
-        TimelineSnapshot(items: items, totalCount: totalCount),
+    database.watchTimelineTotals(typeFilter: selectedType),
+    (items, totals) => TimelineSnapshot(
+      items: items,
+      totalCount: totals.count,
+      totalIncome: totals.income,
+      totalExpense: totals.expense,
+    ),
   );
 });
 
